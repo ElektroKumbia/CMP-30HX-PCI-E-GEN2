@@ -105,6 +105,15 @@ echo ""
 echo -e "${YELLOW}[2/6]${NC} Compilando módulo kernel..."
 
 cd "$SCRIPT_DIR"
+
+# El sistema de compilación del kernel no soporta espacios en la ruta.
+# Copiamos a un directorio temporal sin espacios para compilar.
+BUILD_DIR="/tmp/opencode/phy_gen2_build"
+rm -rf "$BUILD_DIR"
+mkdir -p "$BUILD_DIR"
+cp "${MODULE_NAME}.c" "Makefile" "$BUILD_DIR/"
+
+cd "$BUILD_DIR"
 if make clean &> /dev/null; then
     echo "  Limpieza previa OK"
 fi
@@ -120,6 +129,10 @@ if [ ! -f "${MODULE_NAME}.ko" ]; then
     exit 1
 fi
 
+# Copiar el .ko compilado de vuelta al directorio del script
+cp "${MODULE_NAME}.ko" "$SCRIPT_DIR/"
+cd "$SCRIPT_DIR"
+
 echo -e "${GREEN}✓${NC} Módulo compilado: ${MODULE_NAME}.ko"
 ls -lh "${MODULE_NAME}.ko" | awk '{print "  Tamaño: " $5}'
 
@@ -132,6 +145,7 @@ echo -e "${YELLOW}[3/6]${NC} Instalando en DKMS..."
 
 if command -v dkms &> /dev/null; then
     echo -e "${GREEN}✓${NC} DKMS encontrado: $(dkms --version 2>&1 | head -1)"
+    DKMS_OK=true
     
     # Crear directorio fuente
     DKMS_SRC="/usr/src/${DKMS_MODULE}-${DKMS_VERSION}"
@@ -166,15 +180,15 @@ EOF
         echo "  Se recompilará automáticamente al actualizar el kernel"
     else
         echo -e "${YELLOW}⚠${NC} DKMS build falló, instalando manualmente..."
-        DKMS_AVAILABLE=false
+        DKMS_OK=false
     fi
 else
     echo -e "${YELLOW}⚠${NC} DKMS no disponible, instalando manualmente..."
-    DKMS_AVAILABLE=false
+    DKMS_OK=false
 fi
 
 # Si DKMS no está disponible o falló, instalar manualmente
-if [ "$DKMS_AVAILABLE" != "false" ]; then
+if [ "$DKMS_OK" != "true" ]; then
     # Copiar módulo
     cp "${MODULE_NAME}.ko" "/lib/modules/${KERNEL_VERSION}/updates/dkms/" 2>/dev/null || \
         cp "${MODULE_NAME}.ko" "/lib/modules/${KERNEL_VERSION}/kernel/drivers/misc/" 2>/dev/null || \
@@ -295,11 +309,13 @@ else
     fi
 fi
 
-# Verificar link speed
-if [ -f "/sys/bus/pci/devices/0000:01:00.0/current_link_speed" ]; then
-    LINK_SPEED=$(cat /sys/bus/pci/devices/0000:01:00.0/current_link_speed)
-    LINK_WIDTH=$(cat /sys/bus/pci/devices/0000:01:00.0/current_link_width)
+# Verificar link speed (BDF de la CMP 30HX detectado dinámicamente)
+CMP_BDF=$(lspci -d 10de:2189 -D 2>/dev/null | awk '{print $1}' | head -1)
+if [ -n "$CMP_BDF" ] && [ -f "/sys/bus/pci/devices/${CMP_BDF}/current_link_speed" ]; then
+    LINK_SPEED=$(cat "/sys/bus/pci/devices/${CMP_BDF}/current_link_speed")
+    LINK_WIDTH=$(cat "/sys/bus/pci/devices/${CMP_BDF}/current_link_width")
     echo ""
+    echo "  CMP 30HX BDF: ${CMP_BDF}"
     echo "  Link PCIe actual: ${LINK_SPEED} x${LINK_WIDTH}"
     if echo "$LINK_SPEED" | grep -q "5.0"; then
         echo -e "  ${GREEN}✓ Gen2 activo (5.0 GT/s)${NC}"

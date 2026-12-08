@@ -53,6 +53,34 @@ static int dry_run;
 module_param(dry_run, int, 0644);
 MODULE_PARM_DESC(dry_run, "Read-only mode: print state without writing (default 0)");
 
+/* Optional explicit BDF (e.g. "0000:02:00.0"); empty = auto-scan by device ID.
+ * Auto-scan is the default: the CMP 30HX may sit at any BDF (01:00.0 on c3po,
+ * 02:00.0 on a dual-GPU Nobara box where 01:00.0 is the main GPU). */
+static char cmp_bdf[32] = "";
+module_param_string(cmp_bdf, cmp_bdf, sizeof(cmp_bdf), 0644);
+MODULE_PARM_DESC(cmp_bdf, "Explicit BDF of the CMP 30HX (e.g. 0000:02:00.0); empty = auto-scan by device ID");
+
+/* Find the CMP 30HX (10de:2189) anywhere on the bus, robust to any BDF.
+ * Returns the device with a reference held, or NULL if not found. */
+static struct pci_dev *find_cmp30hx(void)
+{
+    struct pci_dev *pdev;
+    unsigned int devfn;
+    int bus;
+
+    for (bus = 0; bus < 256; bus++) {
+        for (devfn = 0; devfn < 256; devfn++) {
+            pdev = pci_get_domain_bus_and_slot(0, bus, devfn);
+            if (!pdev)
+                continue;
+            if (pdev->vendor == NVIDIA_VID && pdev->device == CMP30HX_DID)
+                return pdev;   /* reference held by caller */
+            pci_dev_put(pdev);
+        }
+    }
+    return NULL;
+}
+
 static int inject_phy_gen2(void __iomem *bar0)
 {
     u32 boot0, orig_cap, orig_ctl2;
@@ -161,18 +189,30 @@ static int __init phy_init(void)
     pr_info("phy_gen2: module loading (init_delay=%dms, max_attempts=%d, dry_run=%d)\n",
             init_delay_ms, max_attempts, dry_run);
 
-    /* Find GPU at 0000:01:00.0 */
-    gpu = pci_get_domain_bus_and_slot(0, 0x01, PCI_DEVFN(0, 0));
-    if (!gpu) {
-        pr_err("phy_gen2: GPU 0000:01:00.0 not found\n");
-        return -ENODEV;
-    }
-
-    if (gpu->vendor != NVIDIA_VID || gpu->device != CMP30HX_DID) {
-        pr_err("phy_gen2: not a CMP 30HX (vid=0x%04x did=0x%04x)\n",
-               gpu->vendor, gpu->device);
-        pci_dev_put(gpu);
-        return -ENODEV;
+    /* Find the CMP 30HX: explicit BDF if given, else auto-scan by device ID */
+    if (cmp_bdf[0]) {
+        unsigned int domain, bus, dev, fn;
+        if (sscanf(cmp_bdf, "%x:%x:%x.%u", &domain, &bus, &dev, &fn) != 4) {
+            pr_err("phy_gen2: invalid cmp_bdf '%s' (expected e.g. 0000:02:00.0)\n", cmp_bdf);
+            return -EINVAL;
+        }
+        gpu = pci_get_domain_bus_and_slot(domain, bus, PCI_DEVFN(dev, fn));
+        if (!gpu) {
+            pr_err("phy_gen2: GPU %s not found\n", cmp_bdf);
+            return -ENODEV;
+        }
+        if (gpu->vendor != NVIDIA_VID || gpu->device != CMP30HX_DID) {
+            pr_err("phy_gen2: %s is not a CMP 30HX (vid=0x%04x did=0x%04x)\n",
+                   cmp_bdf, gpu->vendor, gpu->device);
+            pci_dev_put(gpu);
+            return -ENODEV;
+        }
+    } else {
+        gpu = find_cmp30hx();
+        if (!gpu) {
+            pr_err("phy_gen2: no CMP 30HX (10de:2189) found on any bus\n");
+            return -ENODEV;
+        }
     }
 
     pr_info("phy_gen2: found CMP 30HX at %s\n", pci_name(gpu));
