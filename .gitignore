@@ -1,0 +1,31 @@
+# Archivos compilados
+*.o
+*.ko
+*.mod
+*.mod.c
+*.symvers
+*.order
+*.cmd
+.tmp_versions/
+modules.order
+Module.symvers
+
+# Archivos de backup
+*.bak
+*.swp
+*~
+.#*
+
+# Logs
+*.log
+
+# Archivos del sistema
+.DS_Store
+Thumbs.db
+
+# Directorios de build
+build/
+*.o_binary
+
+# Archivos de DKMS
+/var/lib/dkms/
