@@ -1,4 +1,4 @@
-# Archivos compilados
+# Compiled files
 *.o
 *.ko
 *.mod
@@ -10,7 +10,7 @@
 modules.order
 Module.symvers
 
-# Archivos de backup
+# Backup files
 *.bak
 *.swp
 *~
@@ -19,13 +19,13 @@ Module.symvers
 # Logs
 *.log
 
-# Archivos del sistema
+# System files
 .DS_Store
 Thumbs.db
 
-# Directorios de build
+# Build directories
 build/
 *.o_binary
 
-# Archivos de DKMS
+# DKMS files
 /var/lib/dkms/

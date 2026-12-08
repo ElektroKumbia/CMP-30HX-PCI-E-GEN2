@@ -5,328 +5,384 @@
 [![GPU](https://img.shields.io/badge/GPU-NVIDIA%20CMP%2030HX-green.svg)](https://nvidia.com)
 [![PCIe](https://img.shields.io/badge/PCIe-Gen2%20x4%20(5.0%20GT%2Fs)-orange.svg)](https://pcisig.com)
 
-**Desbloquea PCIe Gen2 (5.0 GT/s) en NVIDIA CMP 30HX (TU116) para Linux**
+**Unlock PCIe Gen2 (5.0 GT/s) on NVIDIA CMP 30HX (TU116) for Linux**
 
-> **Créditos**: Basado en el trabajo de [NGUYEN THAI HOC (@ngthaihoc)](https://github.com/ngthaihoc/CMP30HXmodtoGEN2) y la comunidad de código abierto. Ver [CREDITS.md](CREDITS.md) para atribuciones completas.
+> **Credits**: Based on work by [NGUYEN THAI HOC (@ngthaihoc)](https://github.com/ngthaihoc/CMP30HXmodtoGEN2) and the open-source community. See [CREDITS.md](CREDITS.md) for full attributions.
 
-## Descripción
+**Language**: [English](README.md) | [Español](README.es.md) | [Tiếng Việt](README.vi.md)
 
-Este proyecto contiene un módulo kernel `phy_gen2_injector.ko` que desbloquea PCIe Gen2 (5.0 GT/s x4) en la GPU NVIDIA CMP 30HX (TU116), duplicando el ancho de banda PCIe de 2.5 GT/s a 5.0 GT/s.
+## Description
 
-## Problema
+This project contains a kernel module `phy_gen2_injector.ko` that unlocks PCIe Gen2 (5.0 GT/s x4) on the NVIDIA CMP 30HX (TU116) GPU, doubling PCIe bandwidth from 2.5 GT/s to 5.0 GT/s.
 
-La CMP 30HX es capaz de operar a PCIe Gen2 x4 (5.0 GT/s), pero el firmware GSP del driver nvidia la fuerza a Gen1 (2.5 GT/s) durante la inicialización. No hay parámetros de módulo que lo impidan:
+## Problem
 
-- `EnablePCIeGen3=1`: No implementado en el módulo open
-- `EnableGpuFirmware=0`: Resetea a Gen1 igual
-- Re-inyección userspace: BAR0 bloqueado (`mmap: Invalid argument`)
+The CMP 30HX is capable of operating at PCIe Gen2 x4 (5.0 GT/s), but the nvidia driver's GSP firmware forces it to Gen1 (2.5 GT/s) during initialization. No module parameter prevents this:
 
-## Solución
+- `EnablePCIeGen3=1`: Not implemented in the open module
+- `EnableGpuFirmware=0`: Resets to Gen1 anyway
+- Userspace re-injection: BAR0 blocked (`mmap: Invalid argument`)
 
-Este módulo kernel:
+## Solution
 
-1. **Mapea BAR0** vía `pci_iomap()` desde ring 0 (funciona con nvidia bound)
-2. **Inyecta los registros PHY Gen2** en el orden exacto probado
-3. **Dispara retrain PCIe** alternando GPU y root port
-4. **El link sube a Gen2** (5.0 GT/s) y se sostiene
+This kernel module:
 
-### Hallazgo clave
+1. **Finds the CMP 30HX by device ID** (`10de:2189`) on any bus — works regardless of BDF
+2. **Maps BAR0** via `pci_iomap()` from ring 0 (works with nvidia bound)
+3. **Injects Gen2 PHY registers** in the exact proven order
+4. **Triggers PCIe retrain** alternating between GPU and root port
+5. **Link rises to Gen2** (5.0 GT/s) and holds
 
-El bloqueo de BAR0 es solo a nivel userspace (sysfs `resource0`). Un módulo kernel en ring 0 puede mapear BAR0 vía `pci_iomap()` aunque nvidia esté bound — el subsistema PCI lo permite.
+### Key finding
 
-## Características
+The BAR0 block is only at userspace level (sysfs `resource0`). A kernel module in ring 0 can map BAR0 via `pci_iomap()` even when nvidia is bound — the PCI subsystem allows it.
 
-- ✅ **Sin modificar el driver nvidia** - No requiere parches ni recompilación
-- ✅ **Sin modificar el kernel** - Módulo kernel estándar
-- ✅ **Recompilación automática** - Integración con DKMS
-- ✅ **Activación automática** - Servicio systemd al iniciar
-- ✅ **Detección inteligente** - Si el link ya está en Gen2, no hace nada
-- ✅ **Modo dry-run** - Para diagnóstico sin escribir
-- ✅ **Soporte Debian y Nobara** - Probado en ambas distros
+## Features
 
-## Requisitos
+- ✅ **No nvidia driver modification** - No patches or recompilation needed
+- ✅ **No kernel modification** - Standard kernel module
+- ✅ **Auto BDF detection** - Finds CMP 30HX by device ID, works in any slot
+- ✅ **Automatic rebuild** - DKMS integration
+- ✅ **Automatic activation** - systemd service at boot
+- ✅ **Smart detection** - If link is already Gen2, does nothing
+- ✅ **Dry-run mode** - For diagnosis without writing
+- ✅ **Auto prerequisite install** - Detects and installs headers/dkms/gcc automatically
+- ✅ **Debian and Nobara support** - Tested on both distros
 
-- Linux kernel 6.x (probado en 6.12)
-- Driver nvidia 620.x+ (open kernel module)
-- GPU NVIDIA CMP 30HX (PCI ID: 10de:2189)
-- Kernel headers instalados
-- gcc y make
+## Requirements
 
-## Requisitos
+- Linux kernel 6.x+ (tested on 6.12 and 7.3)
+- nvidia driver 620.x+ (open kernel module)
+- NVIDIA CMP 30HX GPU (PCI ID: 10de:2189)
+- Kernel headers installed (installer installs them automatically)
+- gcc and make (installer installs them automatically)
 
-- Linux kernel 6.x (probado en 6.12)
-- Driver nvidia 620.x+ (open kernel module)
-- GPU NVIDIA CMP 30HX (PCI ID: 10de:2189)
-- Kernel headers instalados
-- gcc y make
+## Installation
 
-## Instalación
-
-### Instalación rápida (recomendada)
+### Quick install (recommended)
 
 ```bash
-git clone https://github.com/tu-usuario/cmp30hx-gen2-unlock.git
-cd cmp30hx-gen2-unlock
+cd "CMP 30HX PCI-E GEN2"
 sudo ./install.sh
 ```
 
-El script:
-1. Verifica prerequisites
-2. Compila el módulo
-3. Instala en DKMS (si está disponible) para recompilación automática
-4. Crea el servicio systemd
-5. Habilita el servicio para que se ejecute al iniciar
+The script:
+1. Detects your distribution (Debian/Ubuntu, Fedora/Nobara, Arch)
+2. Checks and installs prerequisites automatically
+3. Builds the module
+4. Installs via DKMS for automatic rebuild on kernel updates
+5. Creates and enables the systemd service
+6. Loads the module and verifies Gen2 is active
 
-### Instalación manual
+### Installer options
 
 ```bash
-# Compilar
+sudo ./install.sh              # Full installation
+sudo ./install.sh --dry-run    # Check prerequisites only
+sudo ./install.sh --uninstall  # Full uninstallation
+sudo ./install.sh --yes        # Auto-answer yes to all prompts
+```
+
+### Manual installation
+
+```bash
+# Build (in a space-free directory)
+mkdir /tmp/build && cp phy_gen2_injector.c Makefile /tmp/build/ && cd /tmp/build
 make
 
-# Copiar módulo
+# Copy module
 sudo cp phy_gen2_injector.ko /lib/modules/$(uname -r)/updates/dkms/
 sudo depmod -a
 
-# Cargar
+# Load
 sudo insmod phy_gen2_injector.ko
 ```
 
-### Verificación
+### Verification
 
 ```bash
-# Detectar estado actual
+# Check current status
 ./detect.sh
 
-# Ver link PCIe
-cat /sys/bus/pci/devices/0000:01:00.0/current_link_speed
-# Debería mostrar: 5.0 GT/s PCIe
+# Check PCIe link (dynamic BDF)
+BDF=$(lspci -d 10de:2189 -D | awk '{print $1}' | head -1)
+cat /sys/bus/pci/devices/${BDF}/current_link_speed
+# Should show: 5.0 GT/s PCIe
 
-# Ver logs del servicio
+# View service logs
 journalctl -u phy-gen2-injector -f
 ```
 
-## Uso
+## Usage
 
-### Verificar estado
+### Check status
 
 ```bash
-# Ver link PCIe
-cat /sys/bus/pci/devices/0000:01:00.0/current_link_speed
-cat /sys/bus/pci/devices/0000:01:00.0/current_link_width
+# Check PCIe link
+BDF=$(lspci -d 10de:2189 -D | awk '{print $1}' | head -1)
+cat /sys/bus/pci/devices/${BDF}/current_link_speed
+cat /sys/bus/pci/devices/${BDF}/current_link_width
 
-# Ver estado del servicio
+# Check service status
 systemctl status phy-gen2-injector
 
-# Ver logs
+# View logs
 journalctl -u phy-gen2-injector -f
+dmesg | grep phy_gen2
 ```
 
-### Ejecutar manualmente
+### Run manually
 
 ```bash
 sudo systemctl start phy-gen2-injector
 ```
 
-### Parámetros del módulo
+### Module parameters
 
 ```bash
-# Ver parámetros disponibles
+# View available parameters
 modinfo phy_gen2_injector
 
-# Cargar con parámetros personalizados
+# Load with custom parameters
 sudo insmod phy_gen2_injector.ko init_delay_ms=5000 max_attempts=10
+
+# Force specific BDF (if multiple NVIDIA GPUs)
+sudo insmod phy_gen2_injector.ko cmp_bdf="0000:02:00.0"
 ```
 
-Parámetros:
-- `init_delay_ms`: Delay antes de la inyección (default: 3000)
-- `max_attempts`: Máximo de intentos de retrain (default: 6)
-- `dry_run`: Solo lectura, no escribe (default: 0)
+Parameters:
+- `init_delay_ms`: Delay before injection (default: 3000)
+- `max_attempts`: Max retrain attempts (default: 6)
+- `dry_run`: Read-only, no writes (default: 0)
+- `cmp_bdf`: Explicit BDF of the CMP 30HX (default: empty = auto-scan by device ID)
 
-## Distribuciones soportadas
+## Supported distributions
 
-### Debian (probado)
+### Debian (tested)
 - Debian 13 (trixie)
 - Kernel 6.12.x
-- Driver nvidia 620.x+
+- nvidia driver 620.x+
 
-### Nobara Linux (preparado)
-- Nobara (basado en Fedora)
-- Kernel 6.x
-- Driver nvidia 620.x+
-- Ver `NOBARA_QUICKSTART.md` para instrucciones específicas
+### Nobara Linux (tested)
+- Nobara (Fedora-based)
+- Kernel 7.x
+- nvidia driver 620.x+
 
-### Otras distribuciones
-El módulo debería funcionar en cualquier distribución con:
-- Kernel 6.x
-- Driver nvidia open module 620.x+
-- DKMS disponible (opcional pero recomendado)
+### Other distributions
+The module should work on any distribution with:
+- Kernel 6.x+
+- nvidia open module 620.x+
+- DKMS available (optional but recommended)
 
-## Solución de problemas
+## Troubleshooting
 
-### El módulo no compila
+### Module doesn't compile
 
-Verifica que los kernel headers estén instalados:
+Check that kernel headers are installed:
 ```bash
 # Debian/Ubuntu
 sudo apt install linux-headers-$(uname -r)
 
 # Fedora/Nobara
 sudo dnf install kernel-devel-$(uname -r)
+
+# Arch
+sudo pacman -S linux-headers
 ```
 
-### El link no sube a Gen2
+### Link doesn't rise to Gen2
 
-1. Verifica que la GPU esté detectada:
+1. Verify the GPU is detected:
    ```bash
    lspci -d 10de:2189
    ```
 
-2. Verifica que nvidia esté cargado:
+2. Verify nvidia is loaded:
    ```bash
    lsmod | grep nvidia
    ```
 
-3. Revisa los logs:
+3. Check logs:
    ```bash
    journalctl -u phy-gen2-injector -n 50
    dmesg | grep phy_gen2
    ```
 
-4. Ejecuta en modo dry-run para diagnosticar:
+4. Run in dry-run mode for diagnosis:
    ```bash
    sudo insmod phy_gen2_injector.ko dry_run=1
    dmesg | tail -20
    ```
 
-### El servicio no se ejecuta al iniciar
+5. If multiple NVIDIA GPUs and auto-scan fails:
+   ```bash
+   # Find the CMP 30HX BDF
+   lspci -d 10de:2189 -D
+   
+   # Load with explicit BDF
+   sudo insmod phy_gen2_injector.ko cmp_bdf="0000:02:00.0"
+   ```
+
+### Service doesn't run at boot
 
 ```bash
-# Verificar que esté habilitado
+# Check if enabled
 systemctl is-enabled phy-gen2-injector
 
-# Habilitar si es necesario
+# Enable if needed
 sudo systemctl enable phy-gen2-injector
 
-# Ver logs del boot
+# Check boot logs
 journalctl -u phy-gen2-injector -b
 ```
 
-## Desinstalación
+### Secure Boot enabled
+
+If Secure Boot is active, the module won't load without signing:
+```bash
+# Check state
+mokutil --sb-state
+
+# If active, sign with MOK
+sudo /usr/src/linux-headers-$(uname -r)/scripts/sign-file sha256 \
+  /var/lib/dkms/mok.key /var/lib/dkms/mok.pub \
+  phy_gen2_injector.ko
+```
+
+## Uninstallation
 
 ```bash
-# Detener y deshabilitar servicio
+# Option 1: Integrated script
+sudo ./install.sh --uninstall
+
+# Option 2: Standalone script
+sudo ./uninstall.sh
+
+# Option 3: Manual
 sudo systemctl stop phy-gen2-injector
 sudo systemctl disable phy-gen2-injector
-
-# Remover módulo
 sudo rmmod phy_gen2_injector
-
-# Si se instaló con DKMS
-sudo dkms remove -m phy-gen2-injector -v 1.0 --all
-
-# Remover archivos
+sudo dkms remove -m phy-gen2-injector -v 1.1 --all
 sudo rm /etc/systemd/system/phy-gen2-injector.service
 sudo rm /usr/local/bin/phy-gen2-injector.sh
 sudo systemctl daemon-reload
 ```
 
-## Arquitectura técnica
+## Technical architecture
 
-### Registros PHY utilizados
+### PHY registers used
 
-| Offset | Registro | Valor | Propósito |
-|--------|----------|-------|-----------|
-| 0x0008841C | PRIV_MISC_1 | 0xE0B42D00 | Configuración miscelánea PRIV |
-| 0x0008872C | XVE_OVR | 0x00000006 | Override de XVE |
-| 0x0008C040 | LINK_CONFIG_0 | 0x80085800 | Configuración de link |
-| 0x0008C1C0 | PL_LINK_RATE | 0x00240036 | Rate de link PHY |
-| 0x0008C2C0 | CYA_0 | 0x068731B3 | Configuración CYA |
-| 0x00088084 | PHY_CAP | (orig & ~0xF) \| 2 | Capacidad PHY (nibble de velocidad) |
-| 0x000880A8 | PHY_CTL2 | (orig & ~0xF) \| 2 | Control 2 PHY (nibble de velocidad) |
+| Offset | Register | Value | Purpose |
+|--------|----------|-------|---------|
+| 0x0008841C | PRIV_MISC_1 | 0xE0B42D00 | PRIV miscellaneous config |
+| 0x0008872C | XVE_OVR | 0x00000006 | XVE override |
+| 0x0008C040 | LINK_CONFIG_0 | 0x80085800 | Link configuration |
+| 0x0008C1C0 | PL_LINK_RATE | 0x00240036 | PHY link rate |
+| 0x0008C2C0 | CYA_0 | 0x068731B3 | CYA configuration |
+| 0x00088084 | PHY_CAP | (orig & ~0xF) \| 2 | PHY capability (speed nibble) |
+| 0x000880A8 | PHY_CTL2 | (orig & ~0xF) \| 2 | PHY control 2 (speed nibble) |
 
-### Retrain PCIe
+### PCIe retrain
 
 - LnkCtl bit 5 (0x0020) = retrain
-- Alternar entre GPU y root port
-- Hasta 6 intentos
-- Sleep 300ms + 2200ms entre intentos
+- Alternate between GPU and root port
+- Up to 6 attempts
+- Sleep 300ms + 2200ms between attempts
 
-### Encoding de velocidad PCIe (LnkSta)
+### PCIe speed encoding (LnkSta)
 
-| Valor | Velocidad |
-|-------|-----------|
+| Value | Speed |
+|-------|-------|
 | 0x1 | 2.5 GT/s (Gen1) |
 | 0x2 | 5.0 GT/s (Gen2) |
 | 0x3 | 8.0 GT/s (Gen3) |
 | 0x4 | 16.0 GT/s (Gen4) |
 
-## Rendimiento
+## Performance
 
-### Ancho de banda PCIe
+### PCIe bandwidth
 
-| Generación | Velocidad | Anchura | Ancho de banda teórico |
-|------------|-----------|---------|------------------------|
+| Generation | Speed | Width | Theoretical bandwidth |
+|------------|-------|-------|----------------------|
 | Gen1 | 2.5 GT/s | x4 | ~1 GB/s |
 | **Gen2** | **5.0 GT/s** | **x4** | **~2 GB/s** |
 
-Con Gen2 activo, la CMP 30HX tiene el doble de ancho de banda PCIe, lo que mejora significativamente:
-- Transferencia de expertos entre GPUs en modelos MoE
-- Offloading de capas del modelo
-- Carga de modelos grandes
+With Gen2 active, the CMP 30HX has double the PCIe bandwidth, significantly improving:
+- Expert transfer between GPUs in MoE models
+- Model layer offloading
+- Large model loading
+- KV cache offloading (Tier-1 RAM in elastic KV)
 
-## Contribuciones
+## Contributing
 
-Las contribuciones son bienvenidas. Por favor:
+Contributions are welcome. Please:
 
-1. Fork el repositorio
-2. Crea una rama para tu feature (`git checkout -b feature/AmazingFeature`)
-3. Commit tus cambios (`git commit -m 'Add some AmazingFeature'`)
-4. Push a la rama (`git push origin feature/AmazingFeature`)
-5. Abre un Pull Request
+1. Fork the repository
+2. Create a branch for your feature (`git checkout -b feature/AmazingFeature`)
+3. Commit your changes (`git commit -m 'Add some AmazingFeature'`)
+4. Push to the branch (`git push origin feature/AmazingFeature`)
+5. Open a Pull Request
 
-## Licencia
+## License
 
-Este proyecto está licenciado bajo la MIT License - ver el archivo [LICENSE](LICENSE) para detalles.
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
 
-## Créditos y agradecimientos
+## Credits and acknowledgments
 
-Este proyecto sería imposible sin el trabajo de la comunidad de código abierto. Ver [CREDITS.md](CREDITS.md) para atribuciones completas.
+This project would not be possible without the open-source community. See [CREDITS.md](CREDITS.md) for full attributions.
 
-### Agradecimientos especiales
+### Special thanks
 
-- **NGUYEN THAI HOC (@ngthaihoc)**: Por compartir gratuitamente su trabajo de desbloqueo CMP 30HX/40HX
-- **Comunidad de código abierto**: Por compartir conocimiento sin restricciones
-- **NVIDIA**: Por la documentación pública de registros PCIe
+- **NGUYEN THAI HOC (@ngthaihoc)**: For freely sharing their CMP 30HX/40HX unlock work
+- **Open-source community**: For sharing knowledge without restrictions
+- **NVIDIA**: For public PCIe register documentation
 
-## Soporte
+## Support
 
-Si tienes problemas:
+If you have problems:
 
-1. Ejecuta `./detect.sh` y revisa el output
-2. Revisa los logs: `journalctl -u phy-gen2-injector -b`
-3. Verifica `dmesg | grep phy_gen2`
-4. Revisa la sección de solución de problemas
-5. Abre un issue en GitHub
+1. Run `./detect.sh` and check the output
+2. Check logs: `journalctl -u phy-gen2-injector -b`
+3. Verify `dmesg | grep phy_gen2`
+4. Review the troubleshooting section
+5. Open an issue on GitHub
 
-## Historial de versiones
+## Version history
 
-### v1.0 (Diciembre 2026)
-- Versión inicial
-- Inyección PHY Gen2
-- Retrain PCIe automático
-- Soporte DKMS
-- Servicio systemd
-- Detección inteligente (skip si ya está en Gen2)
-- Modo dry-run para diagnóstico
+### v1.1 (December 2026)
+- Auto BDF detection by device ID (works in any slot)
+- `cmp_bdf` parameter for explicit BDF
+- Auto distro detection (Debian/Fedora/Nobara/Arch)
+- Auto prerequisite installation (kernel headers, dkms, gcc, make)
+- Integrated `--uninstall` option
+- `--dry-run` option for verification without changes
+- Standalone `uninstall.sh` script
+- Build in space-free directory (fix for paths with spaces)
+- DKMS logic fix (manual fallback only when DKMS fails)
+- Tested on Nobara (kernel 7.3, dual GPU RTX 2060 + CMP 30HX)
+- Trilingual documentation (EN/ES/VI)
+
+### v1.0 (December 2026)
+- Initial version
+- Gen2 PHY injection
+- Automatic PCIe retrain
+- DKMS support
+- systemd service
+- Smart detection (skip if already Gen2)
+- Dry-run mode for diagnosis
 
 ## Roadmap
 
-- [ ] Soporte para CMP 40HX (TU106)
-- [ ] Soporte para más GPUs de mining
-- [ ] Interfaz gráfica para gestión
-- [ ] Soporte para Secure Boot (firmado de módulos)
-- [ ] Tests automatizados en más distribuciones
+- [x] Multi-BDF support (auto-scan)
+- [x] Auto prerequisite installation
+- [x] Clean uninstallation
+- [x] Trilingual documentation (EN/ES/VI)
+- [ ] CMP 40HX (TU106) support
+- [ ] More mining GPU support
+- [ ] GUI for management
+- [ ] Secure Boot support (module signing)
+- [ ] Automated tests on more distributions
 
 ---
 
-**Nota**: Este proyecto está destinado para uso educativo e investigación. Úsalo bajo tu propio riesgo. El autor no se hace responsable de daños a hardware o sistemas.
+**Note**: This project is intended for educational and research use. Use at your own risk. The author is not responsible for damage to hardware or systems.

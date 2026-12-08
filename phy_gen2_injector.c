@@ -7,8 +7,10 @@
  * The nvidia GSP firmware forces Gen1 during init. This module runs
  * after nvidia is loaded and re-programs the PHY to Gen2.
  *
- * Compatible with: Linux kernel 6.x, NVIDIA driver 620.x+
- * Tested on: Debian 13 (kernel 6.12), Nobara/Fedora (kernel 6.x)
+ * Compatible with: Linux kernel 6.x+, NVIDIA driver 620.x+
+ * Tested on: Debian 13 (kernel 6.12), Nobara/Fedora (kernel 7.3)
+ *
+ * SPDX-License-Identifier: MIT
  */
 
 #include <linux/module.h>

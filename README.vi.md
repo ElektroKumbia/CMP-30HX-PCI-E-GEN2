@@ -1,0 +1,388 @@
+# CMP 30HX PCIe Gen2 Unlock
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Platform](https://img.shields.io/badge/Platform-Linux-blue.svg)](https://kernel.org)
+[![GPU](https://img.shields.io/badge/GPU-NVIDIA%20CMP%2030HX-green.svg)](https://nvidia.com)
+[![PCIe](https://img.shields.io/badge/PCIe-Gen2%20x4%20(5.0%20GT%2Fs)-orange.svg)](https://pcisig.com)
+
+**Mở khóa PCIe Gen2 (5.0 GT/s) trên NVIDIA CMP 30HX (TU116) cho Linux**
+
+> **Ghi công**: Dựa trên công trình của [NGUYEN THAI HOC (@ngthaihoc)](https://github.com/ngthaihoc/CMP30HXmodtoGEN2) và cộng đồng mã nguồn mở. Xem [CREDITS.md](CREDITS.md) để biết đầy đủ ghi công.
+
+**Ngôn ngữ**: [English](README.md) | [Español](README.es.md) | [Tiếng Việt](README.vi.md)
+
+## Mô tả
+
+Dự án này chứa module kernel `phy_gen2_injector.ko` mở khóa PCIe Gen2 (5.0 GT/s x4) trên GPU NVIDIA CMP 30HX (TU116), nhân đôi băng thông PCIe từ 2.5 GT/s lên 5.0 GT/s.
+
+## Vấn đề
+
+CMP 30HX có khả năng hoạt động ở PCIe Gen2 x4 (5.0 GT/s), nhưng firmware GSP của driver nvidia ép nó về Gen1 (2.5 GT/s) trong quá trình khởi tạo. Không có tham số module nào ngăn điều này:
+
+- `EnablePCIeGen3=1`: Không được triển khai trong module open
+- `EnableGpuFirmware=0`: Vẫn đặt lại về Gen1
+- Tái nạp userspace: BAR0 bị chặn (`mmap: Invalid argument`)
+
+## Giải pháp
+
+Module kernel này:
+
+1. **Tìm CMP 30HX theo device ID** (`10de:2189`) trên bất kỳ bus nào — hoạt động bất kể BDF
+2. **Ánh xạ BAR0** qua `pci_iomap()` từ ring 0 (hoạt động khi nvidia đã bind)
+3. **Nạp các thanh ghi PHY Gen2** theo thứ tự chính xác đã được kiểm chứng
+4. **Kích hoạt retrain PCIe** luân phiên giữa GPU và root port
+5. **Link tăng lên Gen2** (5.0 GT/s) và duy trì
+
+### Phát hiện chính
+
+Chặn BAR0 chỉ ở mức userspace (sysfs `resource0`). Một module kernel ở ring 0 có thể ánh xạ BAR0 qua `pci_iomap()` ngay cả khi nvidia đã bind — hệ thống con PCI cho phép điều này.
+
+## Tính năng
+
+- ✅ **Không sửa driver nvidia** - Không cần patch hay biên dịch lại
+- ✅ **Không sửa kernel** - Module kernel tiêu chuẩn
+- ✅ **Tự động phát hiện BDF** - Tìm CMP 30HX theo device ID, hoạt động ở bất kỳ khe nào
+- ✅ **Tự động biên dịch lại** - Tích hợp DKMS
+- ✅ **Tự động kích hoạt** - Dịch vụ systemd khi khởi động
+- ✅ **Phát hiện thông minh** - Nếu link đã ở Gen2, không làm gì
+- ✅ **Chế độ dry-run** - Chẩn đoán mà không ghi
+- ✅ **Tự động cài đặt phụ thuộc** - Phát hiện và tự động cài headers/dkms/gcc
+- ✅ **Hỗ trợ Debian và Nobara** - Đã kiểm thử trên cả hai distro
+
+## Yêu cầu
+
+- Linux kernel 6.x+ (đã kiểm thử trên 6.12 và 7.3)
+- Driver nvidia 620.x+ (open kernel module)
+- GPU NVIDIA CMP 30HX (PCI ID: 10de:2189)
+- Kernel headers đã cài (trình cài đặt tự động cài)
+- gcc và make (trình cài đặt tự động cài)
+
+## Cài đặt
+
+### Cài đặt nhanh (khuyên dùng)
+
+```bash
+cd "CMP 30HX PCI-E GEN2"
+sudo ./install.sh
+```
+
+Script sẽ:
+1. Phát hiện distro của bạn (Debian/Ubuntu, Fedora/Nobara, Arch)
+2. Kiểm tra và tự động cài đặt các gói phụ thuộc
+3. Biên dịch module
+4. Cài đặt qua DKMS để tự động biên dịch lại khi cập nhật kernel
+5. Tạo và kích hoạt dịch vụ systemd
+6. Nạp module và xác minh Gen2 đã hoạt động
+
+### Tùy chọn trình cài đặt
+
+```bash
+sudo ./install.sh              # Cài đặt đầy đủ
+sudo ./install.sh --dry-run    # Chỉ kiểm tra phụ thuộc
+sudo ./install.sh --uninstall  # Gỡ cài đặt đầy đủ
+sudo ./install.sh --yes        # Tự động trả lời có cho tất cả
+```
+
+### Cài đặt thủ công
+
+```bash
+# Biên dịch (trong thư mục không có khoảng trắng)
+mkdir /tmp/build && cp phy_gen2_injector.c Makefile /tmp/build/ && cd /tmp/build
+make
+
+# Sao chép module
+sudo cp phy_gen2_injector.ko /lib/modules/$(uname -r)/updates/dkms/
+sudo depmod -a
+
+# Nạp
+sudo insmod phy_gen2_injector.ko
+```
+
+### Xác minh
+
+```bash
+# Kiểm tra trạng thái hiện tại
+./detect.sh
+
+# Xem link PCIe (BDF động)
+BDF=$(lspci -d 10de:2189 -D | awk '{print $1}' | head -1)
+cat /sys/bus/pci/devices/${BDF}/current_link_speed
+# Phải hiển thị: 5.0 GT/s PCIe
+
+# Xem log dịch vụ
+journalctl -u phy-gen2-injector -f
+```
+
+## Sử dụng
+
+### Kiểm tra trạng thái
+
+```bash
+# Xem link PCIe
+BDF=$(lspci -d 10de:2189 -D | awk '{print $1}' | head -1)
+cat /sys/bus/pci/devices/${BDF}/current_link_speed
+cat /sys/bus/pci/devices/${BDF}/current_link_width
+
+# Xem trạng thái dịch vụ
+systemctl status phy-gen2-injector
+
+# Xem log
+journalctl -u phy-gen2-injector -f
+dmesg | grep phy_gen2
+```
+
+### Chạy thủ công
+
+```bash
+sudo systemctl start phy-gen2-injector
+```
+
+### Tham số module
+
+```bash
+# Xem các tham số có sẵn
+modinfo phy_gen2_injector
+
+# Nạp với tham số tùy chỉnh
+sudo insmod phy_gen2_injector.ko init_delay_ms=5000 max_attempts=10
+
+# Chỉ định BDF cụ thể (nếu có nhiều GPU NVIDIA)
+sudo insmod phy_gen2_injector.ko cmp_bdf="0000:02:00.0"
+```
+
+Tham số:
+- `init_delay_ms`: Độ trễ trước khi nạp (mặc định: 3000)
+- `max_attempts`: Số lần retrain tối đa (mặc định: 6)
+- `dry_run`: Chỉ đọc, không ghi (mặc định: 0)
+- `cmp_bdf`: BDF cụ thể của CMP 30HX (mặc định: trống = tự động quét theo device ID)
+
+## Distro được hỗ trợ
+
+### Debian (đã kiểm thử)
+- Debian 13 (trixie)
+- Kernel 6.12.x
+- Driver nvidia 620.x+
+
+### Nobara Linux (đã kiểm thử)
+- Nobara (dựa trên Fedora)
+- Kernel 7.x
+- Driver nvidia 620.x+
+
+### Distro khác
+Module nên hoạt động trên bất kỳ distro nào có:
+- Kernel 6.x+
+- nvidia open module 620.x+
+- DKMS khả dụng (tùy chọn nhưng khuyến nghị)
+
+## Khắc phục sự cố
+
+### Module không biên dịch được
+
+Kiểm tra kernel headers đã cài chưa:
+```bash
+# Debian/Ubuntu
+sudo apt install linux-headers-$(uname -r)
+
+# Fedora/Nobara
+sudo dnf install kernel-devel-$(uname -r)
+
+# Arch
+sudo pacman -S linux-headers
+```
+
+### Link không tăng lên Gen2
+
+1. Xác minh GPU được phát hiện:
+   ```bash
+   lspci -d 10de:2189
+   ```
+
+2. Xác minh nvidia đã nạp:
+   ```bash
+   lsmod | grep nvidia
+   ```
+
+3. Xem log:
+   ```bash
+   journalctl -u phy-gen2-injector -n 50
+   dmesg | grep phy_gen2
+   ```
+
+4. Chạy ở chế độ dry-run để chẩn đoán:
+   ```bash
+   sudo insmod phy_gen2_injector.ko dry_run=1
+   dmesg | tail -20
+   ```
+
+5. Nếu có nhiều GPU NVIDIA và auto-scan thất bại:
+   ```bash
+   # Tìm BDF của CMP 30HX
+   lspci -d 10de:2189 -D
+   
+   # Nạp với BDF cụ thể
+   sudo insmod phy_gen2_injector.ko cmp_bdf="0000:02:00.0"
+   ```
+
+### Dịch vụ không chạy khi khởi động
+
+```bash
+# Kiểm tra đã bật chưa
+systemctl is-enabled phy-gen2-injector
+
+# Bật nếu cần
+sudo systemctl enable phy-gen2-injector
+
+# Xem log khởi động
+journalctl -u phy-gen2-injector -b
+```
+
+### Secure Boot bật
+
+Nếu Secure Boot đang bật, module sẽ không nạp được nếu không ký:
+```bash
+# Kiểm tra trạng thái
+mokutil --sb-state
+
+# Nếu bật, ký bằng MOK
+sudo /usr/src/linux-headers-$(uname -r)/scripts/sign-file sha256 \
+  /var/lib/dkms/mok.key /var/lib/dkms/mok.pub \
+  phy_gen2_injector.ko
+```
+
+## Gỡ cài đặt
+
+```bash
+# Cách 1: Script tích hợp
+sudo ./install.sh --uninstall
+
+# Cách 2: Script độc lập
+sudo ./uninstall.sh
+
+# Cách 3: Thủ công
+sudo systemctl stop phy-gen2-injector
+sudo systemctl disable phy-gen2-injector
+sudo rmmod phy_gen2_injector
+sudo dkms remove -m phy-gen2-injector -v 1.1 --all
+sudo rm /etc/systemd/system/phy-gen2-injector.service
+sudo rm /usr/local/bin/phy-gen2-injector.sh
+sudo systemctl daemon-reload
+```
+
+## Kiến trúc kỹ thuật
+
+### Các thanh ghi PHY sử dụng
+
+| Offset | Thanh ghi | Giá trị | Mục đích |
+|--------|-----------|---------|-----------|
+| 0x0008841C | PRIV_MISC_1 | 0xE0B42D00 | Cấu hình PRIV khác |
+| 0x0008872C | XVE_OVR | 0x00000006 | Ghi đè XVE |
+| 0x0008C040 | LINK_CONFIG_0 | 0x80085800 | Cấu hình link |
+| 0x0008C1C0 | PL_LINK_RATE | 0x00240036 | Tốc độ link PHY |
+| 0x0008C2C0 | CYA_0 | 0x068731B3 | Cấu hình CYA |
+| 0x00088084 | PHY_CAP | (orig & ~0xF) \| 2 | Khả năng PHY (nibble tốc độ) |
+| 0x000880A8 | PHY_CTL2 | (orig & ~0xF) \| 2 | Điều khiển 2 PHY (nibble tốc độ) |
+
+### Retrain PCIe
+
+- LnkCtl bit 5 (0x0020) = retrain
+- Luân phiên giữa GPU và root port
+- Tối đa 6 lần thử
+- Ngủ 300ms + 2200ms giữa các lần thử
+
+### Mã hóa tốc độ PCIe (LnkSta)
+
+| Giá trị | Tốc độ |
+|---------|--------|
+| 0x1 | 2.5 GT/s (Gen1) |
+| 0x2 | 5.0 GT/s (Gen2) |
+| 0x3 | 8.0 GT/s (Gen3) |
+| 0x4 | 16.0 GT/s (Gen4) |
+
+## Hiệu năng
+
+### Băng thông PCIe
+
+| Thế hệ | Tốc độ | Độ rộng | Băng thông lý thuyết |
+|---------|--------|---------|----------------------|
+| Gen1 | 2.5 GT/s | x4 | ~1 GB/s |
+| **Gen2** | **5.0 GT/s** | **x4** | **~2 GB/s** |
+
+Với Gen2 hoạt động, CMP 30HX có băng thông PCIe gấp đôi, cải thiện đáng kể:
+- Truyền chuyên gia giữa các GPU trong mô hình MoE
+- Offload lớp mô hình
+- Nạp mô hình lớn
+- Offload KV cache (Tier-1 RAM trong elastic KV)
+
+## Đóng góp
+
+Mọi đóng góp đều được hoan nghênh. Vui lòng:
+
+1. Fork repository
+2. Tạo nhánh cho tính năng của bạn (`git checkout -b feature/AmazingFeature`)
+3. Commit thay đổi (`git commit -m 'Add some AmazingFeature'`)
+4. Push lên nhánh (`git push origin feature/AmazingFeature`)
+5. Mở Pull Request
+
+## Giấy phép
+
+Dự án này được cấp phép theo MIT License - xem file [LICENSE](LICENSE) để biết chi tiết.
+
+## Ghi công và cảm ơn
+
+Dự án này không thể thực hiện được nếu không có cộng đồng mã nguồn mở. Xem [CREDITS.md](CREDITS.md) để biết đầy đủ ghi công.
+
+### Cảm ơn đặc biệt
+
+- **NGUYEN THAI HOC (@ngthaihoc)**: Vì đã miễn phí chia sẻ công trình mở khóa CMP 30HX/40HX
+- **Cộng đồng mã nguồn mở**: Vì chia sẻ kiến thức không giới hạn
+- **NVIDIA**: Vì tài liệu công khai về thanh ghi PCIe
+
+## Hỗ trợ
+
+Nếu bạn gặp vấn đề:
+
+1. Chạy `./detect.sh` và kiểm tra kết quả
+2. Xem log: `journalctl -u phy-gen2-injector -b`
+3. Kiểm tra `dmesg | grep phy_gen2`
+4. Xem phần khắc phục sự cố
+5. Mở issue trên GitHub
+
+## Lịch sử phiên bản
+
+### v1.1 (Tháng 12 2026)
+- Tự động phát hiện BDF theo device ID (hoạt động ở bất kỳ khe nào)
+- Tham số `cmp_bdf` cho BDF cụ thể
+- Tự động phát hiện distro (Debian/Fedora/Nobara/Arch)
+- Tự động cài đặt phụ thuộc (kernel headers, dkms, gcc, make)
+- Tùy chọn `--uninstall` tích hợp
+- Tùy chọn `--dry-run` để xác minh không thay đổi
+- Script `uninstall.sh` độc lập
+- Biên dịch trong thư mục không khoảng trắng (sửa lỗi đường dẫn có khoảng trắng)
+- Sửa logic DKMS (fallback thủ công chỉ khi DKMS thất bại)
+- Đã kiểm thử trên Nobara (kernel 7.3, dual GPU RTX 2060 + CMP 30HX)
+- Tài liệu ba ngôn ngữ (EN/ES/VI)
+
+### v1.0 (Tháng 12 2026)
+- Phiên bản đầu tiên
+- Nạp PHY Gen2
+- Retrain PCIe tự động
+- Hỗ trợ DKMS
+- Dịch vụ systemd
+- Phát hiện thông minh (bỏ qua nếu đã Gen2)
+- Chế độ dry-run để chẩn đoán
+
+## Lộ trình
+
+- [x] Hỗ trợ nhiều BDF (auto-scan)
+- [x] Tự động cài đặt phụ thuộc
+- [x] Gỡ cài đặt sạch
+- [x] Tài liệu ba ngôn ngữ (EN/ES/VI)
+- [ ] Hỗ trợ CMP 40HX (TU106)
+- [ ] Hỗ trợ thêm GPU đào coin
+- [ ] Giao diện đồ họa để quản lý
+- [ ] Hỗ trợ Secure Boot (ký module)
+- [ ] Kiểm thử tự động trên nhiều distro hơn
+
+---
+
+**Lưu ý**: Dự án này dành cho mục đích giáo dục và nghiên cứu. Sử dụng dưới rủi ro của bạn. Tác giả không chịu trách nhiệm về hư hỏng phần cứng hoặc hệ thống.

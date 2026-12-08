@@ -1,162 +1,359 @@
 #!/bin/bash
 #
-# install.sh - Instalador para PHY Gen2 Injector (CMP 30HX)
+# install.sh - PHY Gen2 Injector installer for NVIDIA CMP 30HX (TU116) v1.1
 #
-# Uso: sudo ./install.sh
+# Usage:
+#   sudo ./install.sh              Full installation
+#   sudo ./install.sh --uninstall  Full uninstallation
+#   sudo ./install.sh --dry-run    Check prerequisites only, no changes
+#   sudo ./install.sh --yes        Auto-answer yes to all prompts
 #
-# Este script:
-# 1. Verifica prerequisites (kernel headers, nvidia driver)
-# 2. Compila el módulo kernel
-# 3. Instala en DKMS (si está disponible) o manualmente
-# 4. Crea y habilita el servicio systemd
-# 5. Verifica que todo funciona
+# Supported distros: Debian/Ubuntu, Fedora/Nobara, Arch Linux
+# Documentation: README.md (EN), README.es.md (ES), README.vi.md (VI)
 #
 
 set -e
 
-# Colores para output
+# Colors
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
-# Rutas
+# Paths
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODULE_NAME="phy_gen2_injector"
 DKMS_MODULE="phy-gen2-injector"
-DKMS_VERSION="1.0"
+DKMS_VERSION="1.1"
 SERVICE_NAME="phy-gen2-injector"
 INSTALL_DIR="/usr/local/bin"
 SYSTEMD_DIR="/etc/systemd/system"
 
-# Verificar que se ejecuta como root
-if [ "$EUID" -ne 0 ]; then
-    echo -e "${RED}ERROR: Este script debe ejecutarse como root${NC}"
-    echo "Uso: sudo ./install.sh"
-    exit 1
-fi
+# Flags
+DO_UNINSTALL=false
+DRY_RUN=false
+AUTO_YES=false
 
-echo "=========================================="
-echo "  PHY Gen2 Injector - Instalador"
-echo "  CMP 30HX (TU116) PCIe Gen2 Unlock"
-echo "=========================================="
-echo ""
+for arg in "$@"; do
+    case "$arg" in
+        --uninstall) DO_UNINSTALL=true ;;
+        --dry-run)   DRY_RUN=true ;;
+        --yes|-y)    AUTO_YES=true ;;
+        --help|-h)
+            echo "Usage: sudo ./install.sh [option]"
+            echo ""
+            echo "Options:"
+            echo "  (no option)   Full installation"
+            echo "  --uninstall   Full uninstallation"
+            echo "  --dry-run     Check prerequisites only, no changes"
+            echo "  --yes, -y     Auto-answer yes to all prompts"
+            echo "  --help, -h    This help"
+            exit 0
+            ;;
+        *)
+            echo -e "${RED}Unknown option: $arg${NC}"
+            echo "Use --help to see available options"
+            exit 1
+            ;;
+    esac
+done
 
 # ==========================================
-# 1. Verificar prerequisites
+# Distro detection
 # ==========================================
-echo -e "${YELLOW}[1/6]${NC} Verificando prerequisites..."
+detect_distro() {
+    if [ -f /etc/os-release ]; then
+        . /etc/os-release
+        DISTRO_ID="${ID:-unknown}"
+        DISTRO_NAME="${PRETTY_NAME:-$DISTRO_ID}"
+        DISTRO_LIKE="${ID_LIKE:-}"
+    else
+        DISTRO_ID="unknown"
+        DISTRO_NAME="Unknown Linux"
+        DISTRO_LIKE=""
+    fi
 
-# Verificar kernel headers
-KERNEL_VERSION=$(uname -r)
-if [ ! -d "/lib/modules/${KERNEL_VERSION}/build" ]; then
-    echo -e "${RED}ERROR: Kernel headers no encontrados para ${KERNEL_VERSION}${NC}"
+    # Normalize: Fedora/RHEL derivatives treated as Fedora
+    case "$DISTRO_ID" in
+        fedora|nobara|rhel|centos|rocky|almalinux) PKG_MGR="dnf" ;;
+        debian|ubuntu|mint|pop|elementary|zorin)  PKG_MGR="apt" ;;
+        arch|manjaro|endeavouros)                  PKG_MGR="pacman" ;;
+        *)
+            case "$DISTRO_LIKE" in
+                *fedora*|*rhel*) PKG_MGR="dnf" ;;
+                *debian*|*ubuntu*) PKG_MGR="apt" ;;
+                *arch*) PKG_MGR="pacman" ;;
+                *) PKG_MGR="unknown" ;;
+            esac
+            ;;
+    esac
+}
+
+# ==========================================
+# Uninstallation
+# ==========================================
+do_uninstall() {
+    echo -e "${BLUE}==========================================${NC}"
+    echo -e "${BLUE}  PHY Gen2 Injector - UNINSTALL${NC}"
+    echo -e "${BLUE}==========================================${NC}"
     echo ""
-    echo "Instala los headers con:"
-    echo "  Debian/Ubuntu: sudo apt install linux-headers-${KERNEL_VERSION}"
-    echo "  Fedora/Nobara: sudo dnf install kernel-devel-${KERNEL_VERSION}"
-    echo "  Arch:          sudo pacman -S linux-headers"
+
+    # Stop and disable service
+    if systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
+        echo "  Stopping service..."
+        systemctl stop "$SERVICE_NAME" 2>/dev/null || true
+    fi
+    if systemctl is-enabled --quiet "$SERVICE_NAME" 2>/dev/null; then
+        echo "  Disabling service..."
+        systemctl disable "$SERVICE_NAME" 2>/dev/null || true
+    fi
+
+    # Remove loaded module
+    if lsmod | grep -q "^${MODULE_NAME} "; then
+        echo "  Removing module..."
+        rmmod "$MODULE_NAME" 2>/dev/null || true
+    fi
+
+    # Remove from DKMS
+    if command -v dkms &> /dev/null; then
+        if dkms status 2>/dev/null | grep -q "$DKMS_MODULE"; then
+            echo "  Removing from DKMS..."
+            dkms remove -m "$DKMS_MODULE" -v "$DKMS_VERSION" --all 2>/dev/null || true
+            dkms remove -m "$DKMS_MODULE" -v "1.0" --all 2>/dev/null || true
+        fi
+    fi
+
+    # Remove files
+    echo "  Removing files..."
+    rm -f "${SYSTEMD_DIR}/${SERVICE_NAME}.service"
+    rm -f "${INSTALL_DIR}/${SERVICE_NAME}.sh"
+    rm -rf "/usr/src/${DKMS_MODULE}-${DKMS_VERSION}"
+    rm -rf "/usr/src/${DKMS_MODULE}-1.0"
+
+    systemctl daemon-reload
+    depmod -a 2>/dev/null || true
+
+    echo ""
+    echo -e "${GREEN}✓ Uninstallation complete${NC}"
+    echo ""
+    echo "The PCIe link will revert to Gen1 on next reboot."
+    echo "To restore Gen2: sudo ./install.sh"
+}
+
+if [ "$DO_UNINSTALL" = true ]; then
+    if [ "$EUID" -ne 0 ]; then
+        echo -e "${RED}ERROR: Uninstallation requires root${NC}"
+        echo "Usage: sudo ./install.sh --uninstall"
+        exit 1
+    fi
+    do_uninstall
+    exit 0
+fi
+
+# ==========================================
+# Verify root
+# ==========================================
+if [ "$EUID" -ne 0 ]; then
+    echo -e "${RED}ERROR: This script must be run as root${NC}"
+    echo "Usage: sudo ./install.sh"
     exit 1
 fi
-echo -e "${GREEN}✓${NC} Kernel headers encontrados: ${KERNEL_VERSION}"
 
-# Verificar que nvidia está cargado
-if ! lsmod | grep -q "^nvidia "; then
-    echo -e "${YELLOW}⚠${NC} Módulo nvidia no está cargado"
-    echo "  El servicio esperará hasta 60s a que se cargue al iniciar"
-else
-    echo -e "${GREEN}✓${NC} Módulo nvidia cargado"
-fi
+detect_distro
 
-# Verificar que la GPU está presente
-if ! lspci -d 10de:2189 | grep -q "CMP"; then
-    echo -e "${YELLOW}⚠${NC} GPU CMP 30HX (10de:2189) no detectada"
-    echo "  Verifica que la GPU esté conectada y el driver nvidia instalado"
-else
-    echo -e "${GREEN}✓${NC} GPU CMP 30HX detectada"
-    lspci -d 10de:2189 | head -1
-fi
+echo -e "${BLUE}==========================================${NC}"
+echo -e "${BLUE}  PHY Gen2 Injector - Installer v${DKMS_VERSION}${NC}"
+echo -e "${BLUE}  CMP 30HX (TU116) PCIe Gen2 Unlock${NC}"
+echo -e "${BLUE}==========================================${NC}"
+echo ""
+echo -e "  Distro: ${GREEN}${DISTRO_NAME}${NC}"
+echo -e "  Pkg mgr: ${GREEN}${PKG_MGR}${NC}"
+echo ""
 
-# Verificar gcc
+# ==========================================
+# 1. Check prerequisites
+# ==========================================
+echo -e "${YELLOW}[1/6]${NC} Checking prerequisites..."
+
+MISSING_PKGS=()
+KERNEL_VERSION=$(uname -r)
+
+# Check kernel headers/devel
+case "$PKG_MGR" in
+    dnf)
+        if [ ! -d "/lib/modules/${KERNEL_VERSION}/build" ]; then
+            MISSING_PKGS+=("kernel-devel-${KERNEL_VERSION}")
+        fi
+        ;;
+    apt)
+        if [ ! -d "/lib/modules/${KERNEL_VERSION}/build" ]; then
+            MISSING_PKGS+=("linux-headers-${KERNEL_VERSION}")
+        fi
+        ;;
+    pacman)
+        if [ ! -d "/lib/modules/${KERNEL_VERSION}/build" ]; then
+            MISSING_PKGS+=("linux-headers")
+        fi
+        ;;
+esac
+
+# Check gcc
 if ! command -v gcc &> /dev/null; then
-    echo -e "${RED}ERROR: gcc no encontrado${NC}"
-    echo "Instala gcc con:"
-    echo "  Debian/Ubuntu: sudo apt install build-essential"
-    echo "  Fedora/Nobara: sudo dnf install gcc"
-    exit 1
+    case "$PKG_MGR" in
+        dnf)    MISSING_PKGS+=("gcc") ;;
+        apt)    MISSING_PKGS+=("build-essential") ;;
+        pacman) MISSING_PKGS+=("gcc") ;;
+    esac
 fi
-echo -e "${GREEN}✓${NC} gcc disponible: $(gcc --version | head -1)"
 
-# Verificar make
+# Check make
 if ! command -v make &> /dev/null; then
-    echo -e "${RED}ERROR: make no encontrado${NC}"
-    echo "Instala make con:"
-    echo "  Debian/Ubuntu: sudo apt install build-essential"
-    echo "  Fedora/Nobara: sudo dnf install make"
+    case "$PKG_MGR" in
+        dnf)    MISSING_PKGS+=("make") ;;
+        apt)    MISSING_PKGS+=("build-essential") ;;
+        pacman) MISSING_PKGS+=("make") ;;
+    esac
+fi
+
+# Check dkms
+if ! command -v dkms &> /dev/null; then
+    case "$PKG_MGR" in
+        dnf)    MISSING_PKGS+=("dkms") ;;
+        apt)    MISSING_PKGS+=("dkms") ;;
+        pacman) MISSING_PKGS+=("dkms") ;;
+    esac
+fi
+
+# Check GPU
+if ! lspci -d 10de:2189 2>/dev/null | grep -q "CMP"; then
+    echo -e "${YELLOW}⚠${NC} GPU CMP 30HX (10de:2189) not detected"
+    echo "  Verify the GPU is connected and the nvidia driver is installed"
+else
+    echo -e "${GREEN}✓${NC} GPU CMP 30HX detected"
+    lspci -d 10de:2189 | head -1 | sed 's/^/  /'
+fi
+
+# Check nvidia module
+if lsmod | grep -q "^nvidia "; then
+    echo -e "${GREEN}✓${NC} nvidia module loaded"
+else
+    echo -e "${YELLOW}⚠${NC} nvidia module not loaded"
+    echo "  The service will wait up to 60s for it to load at boot"
+fi
+
+# Install missing packages
+if [ ${#MISSING_PKGS[@]} -gt 0 ]; then
+    echo ""
+    echo -e "${YELLOW}⚠${NC} Missing packages: ${MISSING_PKGS[*]}"
+    
+    if [ "$DRY_RUN" = true ]; then
+        echo -e "${RED}--dry-run${NC}: Packages would not be installed. Aborting."
+        exit 1
+    fi
+    
+    if [ "$AUTO_YES" = true ]; then
+        echo "  Installing automatically (--yes)..."
+    else
+        echo -n "  Install now? [Y/n] "
+        read -r REPLY
+        if [[ "$REPLY" =~ ^[Nn] ]]; then
+            echo -e "${RED}Installation cancelled.${NC}"
+            echo "Install manually with:"
+            case "$PKG_MGR" in
+                dnf)    echo "  sudo dnf install ${MISSING_PKGS[*]}" ;;
+                apt)    echo "  sudo apt install ${MISSING_PKGS[*]}" ;;
+                pacman) echo "  sudo pacman -S ${MISSING_PKGS[*]}" ;;
+            esac
+            exit 1
+        fi
+    fi
+    
+    case "$PKG_MGR" in
+        dnf)    dnf install -y "${MISSING_PKGS[@]}" ;;
+        apt)    apt update && apt install -y "${MISSING_PKGS[@]}" ;;
+        pacman) pacman -S --noconfirm "${MISSING_PKGS[@]}" ;;
+        *)      echo -e "${RED}Unknown package manager. Install manually:${NC}"
+                echo "  ${MISSING_PKGS[*]}"
+                exit 1 ;;
+    esac
+    echo -e "${GREEN}✓${NC} Packages installed"
+fi
+
+# Re-check kernel headers after install
+if [ ! -d "/lib/modules/${KERNEL_VERSION}/build" ]; then
+    echo -e "${RED}ERROR: Kernel headers still not found for ${KERNEL_VERSION}${NC}"
+    echo "You may need to reboot or install headers manually."
     exit 1
 fi
-echo -e "${GREEN}✓${NC} make disponible"
+echo -e "${GREEN}✓${NC} Kernel headers: ${KERNEL_VERSION}"
+echo -e "${GREEN}✓${NC} gcc: $(gcc --version | head -1)"
+echo -e "${GREEN}✓${NC} make: $(make --version | head -1)"
+echo -e "${GREEN}✓${NC} dkms: $(dkms --version 2>&1 | head -1)"
+
+if [ "$DRY_RUN" = true ]; then
+    echo ""
+    echo -e "${GREEN}✓ Dry-run complete: all prerequisites are OK${NC}"
+    echo "  Run without --dry-run to install."
+    exit 0
+fi
 
 echo ""
 
 # ==========================================
-# 2. Compilar el módulo
+# 2. Build the module
 # ==========================================
-echo -e "${YELLOW}[2/6]${NC} Compilando módulo kernel..."
+echo -e "${YELLOW}[2/6]${NC} Building kernel module..."
 
-cd "$SCRIPT_DIR"
-
-# El sistema de compilación del kernel no soporta espacios en la ruta.
-# Copiamos a un directorio temporal sin espacios para compilar.
+# The kernel build system does not support spaces in paths.
+# Copy to a space-free temp directory for building.
 BUILD_DIR="/tmp/opencode/phy_gen2_build"
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR"
-cp "${MODULE_NAME}.c" "Makefile" "$BUILD_DIR/"
+cp "${SCRIPT_DIR}/${MODULE_NAME}.c" "${SCRIPT_DIR}/Makefile" "$BUILD_DIR/"
 
 cd "$BUILD_DIR"
 if make clean &> /dev/null; then
-    echo "  Limpieza previa OK"
+    echo "  Previous build cleaned"
 fi
 
 if ! make 2>&1 | tee /tmp/phy_gen2_build.log | grep -q "phy_gen2_injector.ko"; then
-    echo -e "${RED}ERROR: Compilación falló${NC}"
-    echo "Revisa /tmp/phy_gen2_build.log para detalles"
+    echo -e "${RED}ERROR: Build failed${NC}"
+    echo "Check /tmp/phy_gen2_build.log for details"
     exit 1
 fi
 
 if [ ! -f "${MODULE_NAME}.ko" ]; then
-    echo -e "${RED}ERROR: ${MODULE_NAME}.ko no generado${NC}"
+    echo -e "${RED}ERROR: ${MODULE_NAME}.ko not generated${NC}"
     exit 1
 fi
 
-# Copiar el .ko compilado de vuelta al directorio del script
-cp "${MODULE_NAME}.ko" "$SCRIPT_DIR/"
-cd "$SCRIPT_DIR"
+# Copy built .ko back to the script directory
+cp "${MODULE_NAME}.ko" "${SCRIPT_DIR}/"
+cd "${SCRIPT_DIR}"
 
-echo -e "${GREEN}✓${NC} Módulo compilado: ${MODULE_NAME}.ko"
-ls -lh "${MODULE_NAME}.ko" | awk '{print "  Tamaño: " $5}'
+echo -e "${GREEN}✓${NC} Module built: ${MODULE_NAME}.ko"
+ls -lh "${MODULE_NAME}.ko" | awk '{print "  Size: " $5}'
 
 echo ""
 
 # ==========================================
-# 3. Instalar en DKMS (si está disponible)
+# 3. Install via DKMS
 # ==========================================
-echo -e "${YELLOW}[3/6]${NC} Instalando en DKMS..."
+echo -e "${YELLOW}[3/6]${NC} Installing via DKMS..."
 
-if command -v dkms &> /dev/null; then
-    echo -e "${GREEN}✓${NC} DKMS encontrado: $(dkms --version 2>&1 | head -1)"
-    DKMS_OK=true
-    
-    # Crear directorio fuente
-    DKMS_SRC="/usr/src/${DKMS_MODULE}-${DKMS_VERSION}"
-    mkdir -p "$DKMS_SRC"
-    
-    # Copiar archivos fuente
-    cp "${MODULE_NAME}.c" "$DKMS_SRC/"
-    cp "Makefile" "$DKMS_SRC/"
-    
-    # Crear dkms.conf
-    cat > "$DKMS_SRC/dkms.conf" << EOF
+DKMS_OK=true
+
+# Create source directory
+DKMS_SRC="/usr/src/${DKMS_MODULE}-${DKMS_VERSION}"
+mkdir -p "$DKMS_SRC"
+
+# Copy source files
+cp "${MODULE_NAME}.c" "$DKMS_SRC/"
+cp "Makefile" "$DKMS_SRC/"
+
+# Create dkms.conf
+cat > "$DKMS_SRC/dkms.conf" << EOF
 PACKAGE_NAME="${DKMS_MODULE}"
 PACKAGE_VERSION="${DKMS_VERSION}"
 AUTOINSTALL=yes
@@ -167,46 +364,38 @@ DEST_MODULE_LOCATION[0]=/updates/dkms
 MAKE[0]="make -C \${kernel_source_dir} M=\${source_dir} modules"
 CLEAN[0]="make -C \${kernel_source_dir} M=\${source_dir} clean"
 EOF
-    
-    echo "  dkms.conf creado"
-    
-    # Registrar en DKMS
-    dkms add -m "$DKMS_MODULE" -v "$DKMS_VERSION" 2>&1 | grep -v "already" || true
-    
-    # Compilar e instalar
-    if dkms build -m "$DKMS_MODULE" -v "$DKMS_VERSION" --force 2>&1 | grep -q "done\|Building"; then
-        dkms install -m "$DKMS_MODULE" -v "$DKMS_VERSION" --force 2>&1 | tail -3
-        echo -e "${GREEN}✓${NC} Módulo instalado vía DKMS"
-        echo "  Se recompilará automáticamente al actualizar el kernel"
-    else
-        echo -e "${YELLOW}⚠${NC} DKMS build falló, instalando manualmente..."
-        DKMS_OK=false
-    fi
+
+echo "  dkms.conf created"
+
+# Register with DKMS (ignore if already exists)
+dkms add -m "$DKMS_MODULE" -v "$DKMS_VERSION" 2>&1 | grep -v "already" || true
+
+# Build and install
+if dkms build -m "$DKMS_MODULE" -v "$DKMS_VERSION" --force 2>&1 | grep -q "done\|Building\|Signing"; then
+    dkms install -m "$DKMS_MODULE" -v "$DKMS_VERSION" --force 2>&1 | tail -3
+    echo -e "${GREEN}✓${NC} Module installed via DKMS"
+    echo "  Will be rebuilt automatically on kernel updates"
 else
-    echo -e "${YELLOW}⚠${NC} DKMS no disponible, instalando manualmente..."
+    echo -e "${YELLOW}⚠${NC} DKMS build failed, installing manually..."
     DKMS_OK=false
 fi
 
-# Si DKMS no está disponible o falló, instalar manualmente
+# If DKMS failed, install manually
 if [ "$DKMS_OK" != "true" ]; then
-    # Copiar módulo
-    cp "${MODULE_NAME}.ko" "/lib/modules/${KERNEL_VERSION}/updates/dkms/" 2>/dev/null || \
-        cp "${MODULE_NAME}.ko" "/lib/modules/${KERNEL_VERSION}/kernel/drivers/misc/" 2>/dev/null || \
-        mkdir -p "/lib/modules/${KERNEL_VERSION}/updates/dkms" && \
-        cp "${MODULE_NAME}.ko" "/lib/modules/${KERNEL_VERSION}/updates/dkms/"
-    
+    mkdir -p "/lib/modules/${KERNEL_VERSION}/updates/dkms"
+    cp "${MODULE_NAME}.ko" "/lib/modules/${KERNEL_VERSION}/updates/dkms/"
     depmod -a
-    echo -e "${GREEN}✓${NC} Módulo instalado manualmente"
+    echo -e "${GREEN}✓${NC} Module installed manually"
 fi
 
 echo ""
 
 # ==========================================
-# 4. Crear script helper
+# 4. Create helper script
 # ==========================================
-echo -e "${YELLOW}[4/6]${NC} Creando script helper..."
+echo -e "${YELLOW}[4/6]${NC} Creating helper script..."
 
-cat > "${INSTALL_DIR}/phy-gen2-injector.sh" << 'EOF'
+cat > "${INSTALL_DIR}/${SERVICE_NAME}.sh" << 'EOF'
 #!/bin/bash
 # phy-gen2-injector.sh - Wait for nvidia module and inject PHY Gen2
 # Used by phy-gen2-injector.service
@@ -258,15 +447,15 @@ logger -t phy-gen2-injector "ERROR: Could not load phy_gen2_injector"
 exit 1
 EOF
 
-chmod +x "${INSTALL_DIR}/phy-gen2-injector.sh"
-echo -e "${GREEN}✓${NC} Script creado: ${INSTALL_DIR}/phy-gen2-injector.sh"
+chmod +x "${INSTALL_DIR}/${SERVICE_NAME}.sh"
+echo -e "${GREEN}✓${NC} Script created: ${INSTALL_DIR}/${SERVICE_NAME}.sh"
 
 echo ""
 
 # ==========================================
-# 5. Crear servicio systemd
+# 5. Create systemd service
 # ==========================================
-echo -e "${YELLOW}[5/6]${NC} Creando servicio systemd..."
+echo -e "${YELLOW}[5/6]${NC} Creating systemd service..."
 
 cat > "${SYSTEMD_DIR}/${SERVICE_NAME}.service" << EOF
 [Unit]
@@ -276,7 +465,7 @@ Wants=multi-user.target
 
 [Service]
 Type=oneshot
-ExecStart=${INSTALL_DIR}/phy-gen2-injector.sh
+ExecStart=${INSTALL_DIR}/${SERVICE_NAME}.sh
 RemainAfterExit=yes
 
 [Install]
@@ -285,54 +474,55 @@ EOF
 
 systemctl daemon-reload
 systemctl enable "$SERVICE_NAME"
-echo -e "${GREEN}✓${NC} Servicio habilitado: ${SERVICE_NAME}.service"
+echo -e "${GREEN}✓${NC} Service enabled: ${SERVICE_NAME}.service"
 
 echo ""
 
 # ==========================================
-# 6. Verificación final
+# 6. Final verification
 # ==========================================
-echo -e "${YELLOW}[6/6]${NC} Verificación final..."
+echo -e "${YELLOW}[6/6]${NC} Final verification..."
 
-# Verificar que el módulo se puede cargar
-if lsmod | grep -q "^phy_gen2_injector "; then
-    echo -e "${GREEN}✓${NC} Módulo ya cargado"
+# Check if module can be loaded
+if lsmod | grep -q "^${MODULE_NAME} "; then
+    echo -e "${GREEN}✓${NC} Module already loaded"
 else
-    echo "  Intentando cargar módulo..."
+    echo "  Attempting to load module..."
     if systemctl start "$SERVICE_NAME" 2>&1; then
         sleep 2
-        if lsmod | grep -q "^phy_gen2_injector "; then
-            echo -e "${GREEN}✓${NC} Módulo cargado exitosamente"
+        if lsmod | grep -q "^${MODULE_NAME} "; then
+            echo -e "${GREEN}✓${NC} Module loaded successfully"
         else
-            echo -e "${YELLOW}⚠${NC} Módulo no se cargó (puede ser normal si el link ya está en Gen2)"
+            echo -e "${YELLOW}⚠${NC} Module not loaded (may be normal if link is already Gen2)"
         fi
     fi
 fi
 
-# Verificar link speed (BDF de la CMP 30HX detectado dinámicamente)
+# Check link speed (CMP 30HX BDF detected dynamically)
 CMP_BDF=$(lspci -d 10de:2189 -D 2>/dev/null | awk '{print $1}' | head -1)
 if [ -n "$CMP_BDF" ] && [ -f "/sys/bus/pci/devices/${CMP_BDF}/current_link_speed" ]; then
     LINK_SPEED=$(cat "/sys/bus/pci/devices/${CMP_BDF}/current_link_speed")
     LINK_WIDTH=$(cat "/sys/bus/pci/devices/${CMP_BDF}/current_link_width")
     echo ""
     echo "  CMP 30HX BDF: ${CMP_BDF}"
-    echo "  Link PCIe actual: ${LINK_SPEED} x${LINK_WIDTH}"
+    echo "  Current PCIe link: ${LINK_SPEED} x${LINK_WIDTH}"
     if echo "$LINK_SPEED" | grep -q "5.0"; then
-        echo -e "  ${GREEN}✓ Gen2 activo (5.0 GT/s)${NC}"
+        echo -e "  ${GREEN}✓ Gen2 active (5.0 GT/s)${NC}"
     else
-        echo -e "  ${YELLOW}⚠ Link en Gen1 (2.5 GT/s) - el servicio lo activará al iniciar${NC}"
+        echo -e "  ${YELLOW}⚠ Link at Gen1 (2.5 GT/s) - the service will activate it at boot${NC}"
     fi
 fi
 
 echo ""
-echo "=========================================="
-echo -e "${GREEN}  Instalación completada${NC}"
-echo "=========================================="
+echo -e "${BLUE}==========================================${NC}"
+echo -e "${GREEN}  Installation complete${NC}"
+echo -e "${BLUE}==========================================${NC}"
 echo ""
-echo "Comandos útiles:"
-echo "  systemctl status ${SERVICE_NAME}    # Ver estado del servicio"
-echo "  journalctl -u ${SERVICE_NAME} -f    # Ver logs en tiempo real"
-echo "  sudo systemctl start ${SERVICE_NAME} # Ejecutar manualmente"
+echo "Useful commands:"
+echo "  systemctl status ${SERVICE_NAME}     # Check service status"
+echo "  journalctl -u ${SERVICE_NAME} -f     # View logs in real time"
+echo "  sudo systemctl start ${SERVICE_NAME} # Run manually"
+echo "  sudo ./install.sh --uninstall        # Uninstall"
 echo ""
-echo "El link PCIe se activará automáticamente al iniciar la PC."
+echo "The PCIe link will be activated automatically at boot."
 echo ""

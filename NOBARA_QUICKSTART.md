@@ -1,264 +1,263 @@
-# Guía rápida para Nobara Linux
+# Nobara Linux Quick Start Guide
 
-## Requisitos previos
+> **Main documentation**: See [README.md](README.md) (EN), [README.es.md](README.es.md) (ES), [README.vi.md](README.vi.md) (VI) for full details.
 
-### 1. Driver NVIDIA
+## Prerequisites
 
-Nobara debería venir con el driver NVIDIA preinstalado. Verifica:
+### 1. NVIDIA Driver
+
+Nobara should come with the NVIDIA driver preinstalled. Verify:
 
 ```bash
-# Verificar que nvidia está cargado
+# Check nvidia is loaded
 lsmod | grep nvidia
 
-# Verificar nvidia-smi
+# Check nvidia-smi
 nvidia-smi
 ```
 
-Si no está instalado:
-
+If not installed:
 ```bash
-# Instalar driver NVIDIA (Nobara/Fedora)
+# Install NVIDIA driver (Nobara/Fedora)
 sudo dnf install akmod-nvidia xorg-x11-drv-nvidia-cuda
 ```
 
-### 2. Kernel headers
+### 2. Kernel Headers
 
 ```bash
-# Verificar que los headers estén instalados
+# Check headers exist
 ls /lib/modules/$(uname -r)/build
 
-# Si no existen, instalarlos
+# If missing, install
 sudo dnf install kernel-devel-$(uname -r)
 ```
 
-### 3. Herramientas de compilación
+### 3. Build Tools
 
 ```bash
-# Verificar gcc y make
+# Check gcc and make
 gcc --version
 make --version
 
-# Si no existen
+# If missing
 sudo dnf install gcc make
 ```
 
-## Instalación
+## Installation
 
-### Opción 1: Instalación automática (recomendada)
+### Option 1: Automatic (recommended)
 
 ```bash
 cd "/home/lucas/Documentos/CMP 30HX PCI-E GEN2"
 sudo ./install.sh
 ```
 
-El script verificará todo y configurará automáticamente:
-- Compilación del módulo
-- Instalación en DKMS (para recompilación automática)
-- Servicio systemd para activación al iniciar
+The script will verify everything and configure automatically:
+- Module compilation
+- DKMS installation (for automatic rebuild on kernel updates)
+- systemd service for activation at boot
 
-### Opción 2: Instalación manual
+### Option 2: Manual
 
 ```bash
 cd "/home/lucas/Documentos/CMP 30HX PCI-E GEN2"
 
-# Compilar
+# Build (in a space-free directory)
+mkdir /tmp/build && cp phy_gen2_injector.c Makefile /tmp/build/ && cd /tmp/build
 make
 
-# Copiar módulo
+# Copy module
 sudo cp phy_gen2_injector.ko /lib/modules/$(uname -r)/updates/dkms/
 sudo depmod -a
 
-# Cargar módulo
+# Load
 sudo insmod phy_gen2_injector.ko
 
-# Verificar
+# Verify
 dmesg | grep phy_gen2
-cat /sys/bus/pci/devices/0000:01:00.0/current_link_speed
+BDF=$(lspci -d 10de:2189 -D | awk '{print $1}' | head -1)
+cat /sys/bus/pci/devices/${BDF}/current_link_speed
 ```
 
-## Verificación
+## Verification
 
-### Detectar estado actual
+### Detect current state
 
 ```bash
 ./detect.sh
 ```
 
-Este script verificará:
-- GPU presente
-- Link PCIe actual
-- Driver nvidia
-- Módulo phy_gen2_injector
-- Servicio systemd
+This script checks:
+- GPU presence
+- Current PCIe link
+- nvidia driver
+- phy_gen2_injector module
+- systemd service
 - DKMS
 
-### Verificar link PCIe manualmente
+### Check PCIe link manually
 
 ```bash
-# Velocidad
-cat /sys/bus/pci/devices/0000:01:00.0/current_link_speed
+# Speed
+BDF=$(lspci -d 10de:2189 -D | awk '{print $1}' | head -1)
+cat /sys/bus/pci/devices/${BDF}/current_link_speed
 
-# Anchura
-cat /sys/bus/pci/devices/0000:01:00.0/current_link_width
+# Width
+cat /sys/bus/pci/devices/${BDF}/current_link_width
 
-# Debería mostrar: 5.0 GT/s PCIe x4
+# Should show: 5.0 GT/s PCIe x4
 ```
 
-### Ver logs del servicio
+### View service logs
 
 ```bash
-# Estado
+# Status
 systemctl status phy-gen2-injector
 
-# Logs en tiempo real
+# Real-time logs
 journalctl -u phy-gen2-injector -f
 
-# Logs del boot actual
+# Current boot logs
 journalctl -u phy-gen2-injector -b
 ```
 
-## Uso con LLMs
+## Usage with LLMs
 
-### Para repartir expertos entre GPUs
+### For distributing experts between GPUs
 
-Con Gen2 activo (5.0 GT/s), la CMP 30HX tendrá el doble de ancho de banda PCIe:
+With Gen2 active (5.0 GT/s), the CMP 30HX has double the PCIe bandwidth:
 
 - **Gen1**: 2.5 GT/s × 4 lanes = ~1 GB/s
 - **Gen2**: 5.0 GT/s × 4 lanes = ~2 GB/s
 
-Esto mejora significativamente la transferencia de datos entre la RTX 2060 (12GB) y la CMP 30HX (6GB) cuando se reparten expertos de modelos MoE.
+This significantly improves data transfer between the RTX 2060 (12GB) and CMP 30HX (6GB) when distributing MoE model experts.
 
-### Ejemplo: Configuración para Nobara
+### Example: Nobara Configuration
 
 ```bash
-# Verificar que ambas GPUs estén detectadas
+# Verify both GPUs are detected
 lspci -d 10de: | grep -E "RTX|CMP"
 
-# Debería mostrar algo como:
-# 01:00.0 3D controller: NVIDIA Corporation TU116 [CMP 30HX] [10de:2189]
-# 02:00.0 3D controller: NVIDIA Corporation TU104 [GeForce RTX 2060] [10de:1f03]
+# Should show something like:
+# 01:00.0 VGA compatible controller: NVIDIA Corporation TU106 [GeForce RTX 2060 12GB] [10de:1f06]
+# 02:00.0 3D controller: NVIDIA Corporation TU116 [CMP 30HX] [10de:2189]
 ```
 
-## Solución de problemas
+## Troubleshooting
 
-### El módulo no compila
+### Module doesn't compile
 
 ```bash
-# Verificar kernel headers
+# Check kernel headers
 ls /lib/modules/$(uname -r)/build/Makefile
 
-# Si no existe
+# If missing
 sudo dnf install kernel-devel-$(uname -r)
 sudo dkms autoinstall
 ```
 
-### El link no sube a Gen2
+### Link doesn't rise to Gen2
 
 ```bash
-# Verificar que la GPU esté en el bus correcto
+# Verify GPU is on the correct bus
 lspci -v | grep -A 20 "CMP 30HX"
 
-# Ver logs del módulo
+# Check module logs
 dmesg | grep phy_gen2
 
-# Ejecutar en modo dry-run para diagnosticar
+# Run in dry-run mode for diagnosis
 sudo insmod phy_gen2_injector.ko dry_run=1
 dmesg | tail -20
 ```
 
-### El servicio no se ejecuta al iniciar
+### Service doesn't run at boot
 
 ```bash
-# Verificar que esté habilitado
+# Check if enabled
 systemctl is-enabled phy-gen2-injector
 
-# Habilitar si es necesario
+# Enable if needed
 sudo systemctl enable phy-gen2-injector
 
-# Ver logs del boot
+# Check boot logs
 journalctl -u phy-gen2-injector -b
 ```
 
-### DKMS no recompila automáticamente
+### DKMS doesn't rebuild automatically
 
 ```bash
-# Verificar estado de DKMS
+# Check status
 dkms status
 
-# Si el módulo no aparece
-sudo dkms add -m phy-gen2-injector -v 1.0
-sudo dkms build -m phy-gen2-injector -v 1.0
-sudo dkms install -m phy-gen2-injector -v 1.0
+# If module doesn't appear
+sudo dkms add -m phy-gen2-injector -v 1.1
+sudo dkms build -m phy-gen2-injector -v 1.1
+sudo dkms install -m phy-gen2-injector -v 1.1
 ```
 
-## Notas específicas de Nobara
+## Nobara-specific Notes
 
-### Diferencias con Debian
+### Differences from Debian
 
-1. **Gestor de paquetes**: Nobara usa `dnf` en lugar de `apt`
-2. **Kernel headers**: Se instalan con `kernel-devel` en lugar de `linux-headers`
-3. **DKMS**: Nobara debería tener DKMS preinstalado (verificar con `dkms --version`)
-4. **Systemd**: Igual que Debian, los servicios se gestionan con `systemctl`
+1. **Package manager**: Nobara uses `dnf` instead of `apt`
+2. **Kernel headers**: Installed with `kernel-devel` instead of `linux-headers`
+3. **DKMS**: Nobara should have DKMS preinstalled (verify with `dkms --version`)
+4. **Systemd**: Same as Debian, services managed with `systemctl`
 
 ### SELinux
 
-Nobara podría tener SELinux activo. Si hay problemas:
+Nobara may have SELinux active. If there are issues:
 
 ```bash
-# Verificar estado de SELinux
+# Check state
 getenforce
 
-# Si está en modo enforcing y hay problemas
-sudo setenforce 0  # Temporal (no recomendado para producción)
-
-# O agregar la política appropriately
-sudo audit2allow -a -M phy_gen2
-sudo semodule -i phy_gen2.pp
+# If enforcing and there are problems
+sudo setenforce 0  # Temporary, not recommended for production
 ```
 
 ### Secure Boot
 
-Si Secure Boot está activo, el módulo podría no cargar:
+If Secure Boot is active, the module may not load:
 
 ```bash
-# Verificar Secure Boot
+# Check Secure Boot
 mokutil --sb-state
 
-# Si está activo, firmar el módulo
+# If active, sign the module
 sudo /usr/src/linux-headers-$(uname -r)/scripts/sign-file sha256 \
   /var/lib/dkms/mok.key /var/lib/dkms/mok.pub \
   phy_gen2_injector.ko
 ```
 
-## Referencia rápida
+## Quick Reference
 
 ```bash
-# Instalar todo
+# Install everything
 sudo ./install.sh
 
-# Verificar
+# Verify
 ./detect.sh
 
-# Ver link PCIe
-cat /sys/bus/pci/devices/0000:01:00.0/current_link_speed
+# Check PCIe link
+BDF=$(lspci -d 10de:2189 -D | awk '{print $1}' | head -1)
+cat /sys/bus/pci/devices/${BDF}/current_link_speed
 
-# Ver logs
+# View logs
 journalctl -u phy-gen2-injector -f
 
-# Reiniciar servicio
+# Restart service
 sudo systemctl restart phy-gen2-injector
 
-# Desinstalar
-sudo systemctl disable phy-gen2-injector
-sudo rmmod phy_gen2_injector
-sudo dkms remove -m phy-gen2-injector -v 1.0 --all
+# Uninstall
+sudo ./install.sh --uninstall
 ```
 
-## Soporte
+## Support
 
-Si tienes problemas:
+If you have problems:
 
-1. Ejecuta `./detect.sh` y revisa el output
-2. Revisa los logs: `journalctl -u phy-gen2-injector -b`
-3. Verifica `dmesg | grep phy_gen2`
-4. Revisa este README y la sección de solución de problemas
+1. Run `./detect.sh` and check the output
+2. Check logs: `journalctl -u phy-gen2-injector -b`
+3. Verify `dmesg | grep phy_gen2`
+4. Review this README and the troubleshooting section

@@ -1,138 +1,140 @@
-# Créditos y Agradecimientos
+# Credits and Acknowledgments
 
-Este proyecto sería imposible sin el trabajo de la comunidad de código abierto. Agradecemos profundamente a todos los desarrolladores que compartieron su conocimiento y esfuerzo para desbloquear el potencial de las GPUs NVIDIA CMP.
+This project would not be possible without the open-source community. We deeply thank all developers who shared their knowledge and effort to unlock the potential of NVIDIA CMP GPUs.
 
-## Repositorios principales utilizados
+**Language**: [English](CREDITS.md) | [Español](CREDITS.es.md) | [Tiếng Việt](CREDITS.vi.md)
+
+## Main repositories used
 
 ### 1. CMP30HXmodtoGEN2
-- **Autor**: NGUYEN THAI HOC (@ngthaihoc)
-- **Repositorio**: https://github.com/ngthaihoc/CMP30HXmodtoGEN2
-- **Licencia**: MIT
-- **Contribución**: 
-  - Script `Setup_CMP30HX_LinuxAIO.sh` con la secuencia de inyección PHY
-  - Herramienta `linux-mmio/mmio_injector.c` para acceso directo a registros PHY
-  - Documentación del proceso de desbloqueo Gen2
-  - Soporte para Windows y Linux
-- **Agradecimiento especial**: Por compartir esta solución gratuita desarrollada durante sus años universitarios
+- **Author**: NGUYEN THAI HOC (@ngthaihoc)
+- **Repository**: https://github.com/ngthaihoc/CMP30HXmodtoGEN2
+- **License**: MIT
+- **Contribution**: 
+  - `Setup_CMP30HX_LinuxAIO.sh` script with the PHY injection sequence
+  - `linux-mmio/mmio_injector.c` tool for direct PHY register access
+  - Documentation of the Gen2 unlock process
+  - Windows and Linux support
+- **Special thanks**: For sharing this free solution developed during their university years
 
 ### 2. cmp40hx-unlocker
-- **Autor**: @quangduyitx
-- **Repositorio**: https://github.com/quangduyitx/cmp40hx-unlocker
-- **Licencia**: No especificada
-- **Contribución**:
-  - Herramienta GUI y CLI para desbloquear CMP 40HX
-  - Referencia para técnicas de desbloqueo en Linux
-  - Soporte para Resizable BAR y optimizaciones de rendimiento
+- **Author**: @quangduyitx
+- **Repository**: https://github.com/quangduyitx/cmp40hx-unlocker
+- **License**: Not specified
+- **Contribution**:
+  - GUI and CLI tool for CMP 40HX unlock
+  - Reference for Linux unlock techniques
+  - Resizable BAR and performance optimization support
 
 ### 3. cmp30hx-cmp40hx-cmp50hx-unlock
-- **Autor**: @e1magic
-- **Repositorio**: https://github.com/e1magic/cmp30hx-cmp40hx-cmp50hx-unlock
-- **Licencia**: No especificada
-- **Contribución**:
-  - Experimentos de desbloqueo PLM/SPEED/PCI-E Gen2
-  - Referencia para técnicas alternativas
+- **Author**: @e1magic
+- **Repository**: https://github.com/e1magic/cmp30hx-cmp40hx-cmp50hx-unlock
+- **License**: Not specified
+- **Contribution**:
+  - PLM/SPEED/PCI-E Gen2 unlock experiments
+  - Reference for alternative techniques
 
 ### 4. CMP40HX-Unlock
-- **Autor**: @a1092595196
-- **Repositorio**: https://github.com/a1092595196/CMP40HX-Unlock
-- **Licencia**: No especificada
-- **Contribución**:
-  - Implementación en C del desbloqueo
-  - Referencia para approaches de bajo nivel
+- **Author**: @a1092595196
+- **Repository**: https://github.com/a1092595196/CMP40HX-Unlock
+- **License**: Not specified
+- **Contribution**:
+  - C implementation of the unlock
+  - Reference for low-level approaches
 
-## Comunidad y documentación
+## Community and documentation
 
 ### NVIDIA Developer Forums
-- Discusiones sobre GSP firmware y control de PHY
-- Documentación oficial de registros PCIe
-- Threads sobre CMP 30HX y limitaciones de driver
+- Discussions on GSP firmware and PHY control
+- Official PCIe register documentation
+- Threads on CMP 30HX and driver limitations
 
 ### Linux Kernel Mailing List
-- Discusiones sobre `pci_iomap()` y acceso a BAR0 desde ring 0
-- Documentación del subsistema PCI
+- Discussions on `pci_iomap()` and BAR0 access from ring 0
+- PCI subsystem documentation
 
-### Comunidades de mining y LLMs
-- Experiencias compartidas sobre rendimiento PCIe
-- Técnicas de optimización para GPUs de mining
+### Mining and LLM communities
+- Shared experiences on PCIe performance
+- Optimization techniques for mining GPUs
 
-## Contribuciones específicas a este proyecto
+## Specific contributions to this project
 
-### Investigación original (Diciembre 2026)
-- **Descubrimiento**: El bloqueo de BAR0 es solo a nivel userspace (sysfs `resource0`)
-- **Insight**: Un módulo kernel en ring 0 puede mapear BAR0 vía `pci_iomap()` aunque nvidia esté bound
-- **Implementación**: Módulo kernel `phy_gen2_injector.ko` que re-inyecta PHY Gen2 post-init
-- **Validación**: Testing extensivo en Debian 13 (kernel 6.12) con driver nvidia 620.70.10
+### Original research (December 2026)
+- **Discovery**: The BAR0 block is only at userspace level (sysfs `resource0`)
+- **Insight**: A kernel module in ring 0 can map BAR0 via `pci_iomap()` even when nvidia is bound
+- **Implementation**: Kernel module `phy_gen2_injector.ko` that re-injects Gen2 PHY post-init
+- **Validation**: Extensive testing on Debian 13 (kernel 6.12) with nvidia driver 620.70.10, and Nobara (kernel 7.3) with dual GPU RTX 2060 + CMP 30HX
 
-### Registros PHY descubiertos
-Basado en el trabajo de @ngthaihoc y documentación de NVIDIA:
+### PHY registers discovered
+Based on @ngthaihoc's work and NVIDIA documentation:
 
-| Offset | Registro | Propósito |
+| Offset | Register | Purpose |
 |--------|----------|-----------|
-| 0x0008841C | PRIV_MISC_1 | Configuración miscelánea PRIV |
-| 0x0008872C | XVE_OVR | Override de XVE |
-| 0x0008C040 | LINK_CONFIG_0 | Configuración de link |
-| 0x0008C1C0 | PL_LINK_RATE | Rate de link PHY |
-| 0x0008C2C0 | CYA_0 | Configuración CYA |
-| 0x00088084 | PHY_CAP | Capacidad PHY (nibble de velocidad) |
-| 0x000880A8 | PHY_CTL2 | Control 2 PHY (nibble de velocidad) |
+| 0x0008841C | PRIV_MISC_1 | PRIV miscellaneous config |
+| 0x0008872C | XVE_OVR | XVE override |
+| 0x0008C040 | LINK_CONFIG_0 | Link configuration |
+| 0x0008C1C0 | PL_LINK_RATE | PHY link rate |
+| 0x0008C2C0 | CYA_0 | CYA configuration |
+| 0x00088084 | PHY_CAP | PHY capability (speed nibble) |
+| 0x000880A8 | PHY_CTL2 | PHY control 2 (speed nibble) |
 
-### Secuencia de retrain PCIe
-Basado en el estándar PCIe y experimentación:
+### PCIe retrain sequence
+Based on PCIe standard and experimentation:
 - LnkCtl bit 5 (0x0020) = retrain
-- Alternar entre GPU y root port
-- Hasta 6 intentos con delays de 300ms + 2200ms
+- Alternate between GPU and root port
+- Up to 6 attempts with 300ms + 2200ms delays
 
-## Licencias
+## Licenses
 
-### Código de este proyecto
-MIT License - Ver archivo `LICENSE` para detalles completos.
+### This project's code
+MIT License - See `LICENSE` file for full details.
 
-### Código de terceros
+### Third-party code
 - **Setup_CMP30HX_LinuxAIO.sh**: MIT License (© NGUYEN THAI HOC)
-- **Registros PHY y secuencias**: Basado en documentación pública y experimentación
-- **Técnicas de retrain**: Estándar PCIe, sin restricción de licencia
+- **PHY registers and sequences**: Based on public documentation and experimentation
+- **Retrain techniques**: PCIe standard, no license restriction
 
-## Agradecimientos especiales
+## Special thanks
 
-A **NGUYEN THAI HOC (@ngthaihoc)** por:
-- Compartir gratuitamente su trabajo desarrollado durante sus años universitarios
-- Documentar el proceso completo de desbloqueo
-- Crear herramientas para Windows y Linux
-- Inspirar a la comunidad a explorar el potencial de estas GPUs
+To **NGUYEN THAI HOC (@ngthaihoc)** for:
+- Freely sharing their work developed during university years
+- Documenting the complete unlock process
+- Creating tools for Windows and Linux
+- Inspiring the community to explore the potential of these GPUs
 
-A la **comunidad de código abierto** por:
-- Compartir conocimiento sin restricciones
-- Documentar experiencias y fallos
-- Crear herramientas y scripts útiles
-- Fomentar la exploración de hardware "limitado" artificialmente
+To the **open-source community** for:
+- Sharing knowledge without restrictions
+- Documenting experiences and failures
+- Creating useful tools and scripts
+- Encouraging exploration of artificially "limited" hardware
 
-## Nota sobre el uso responsable
+## Note on responsible use
 
-Este proyecto está destinado para:
-- ✅ Investigación académica
-- ✅ Optimización de rendimiento en sistemas propios
-- ✅ Educación sobre arquitectura PCIe y GPUs
-- ✅ Uso personal de GPUs CMP adquiridas legítimamente
+This project is intended for:
+- ✅ Academic research
+- ✅ Performance optimization on own systems
+- ✅ Education on PCIe architecture and GPUs
+- ✅ Personal use of legitimately acquired CMP GPUs
 
-**NO está destinado para**:
-- ❌ Violación de términos de servicio de NVIDIA
-- ❌ Uso en entornos de producción sin testing
-- ❌ Fines comerciales sin licencia appropriately
-- ❌ Daño a hardware o sistemas
+**NOT intended for**:
+- ❌ Violation of NVIDIA terms of service
+- ❌ Use in production environments without testing
+- ❌ Commercial purposes without appropriate license
+- ❌ Damage to hardware or systems
 
-## Contacto y soporte
+## Contact and support
 
-Para preguntas sobre este proyecto:
-- Abrir un issue en el repositorio
-- Consultar la documentación en `README.md`
-- Revisar `NOBARA_QUICKSTART.md` para instalación específica
+For questions about this project:
+- Open an issue in the repository
+- Check documentation in `README.md`
+- Review `NOBARA_QUICKSTART.md` for specific installation
 
-Para el trabajo original de @ngthaihoc:
+For @ngthaihoc's original work:
 - https://github.com/ngthaihoc/CMP30HXmodtoGEN2
-- Donaciones: MoMo (ver README original)
+- Donations: MoMo (see original README)
 
 ---
 
-**Fecha**: Diciembre 2026  
-**Versión**: 1.0  
-**Mantenido por**: OpenCode Contributors
+**Date**: December 2026  
+**Version**: 1.1  
+**Maintained by**: OpenCode Contributors
