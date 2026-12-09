@@ -268,35 +268,100 @@ sudo rm /usr/local/bin/phy-gen2-injector.sh
 sudo systemctl daemon-reload
 ```
 
-## Kiến trúc kỹ thuật
+## Cách module kernel hoạt động
 
-### Các thanh ghi PHY sử dụng
+Phần này giải thích internals của `phy_gen2_injector.ko` để bạn có thể hiểu, kiểm tra và tin tưởng vào những gì nó làm với phần cứng của bạn.
 
-| Offset | Thanh ghi | Giá trị | Mục đích |
-|--------|-----------|---------|-----------|
-| 0x0008841C | PRIV_MISC_1 | 0xE0B42D00 | Cấu hình PRIV khác |
-| 0x0008872C | XVE_OVR | 0x00000006 | Ghi đè XVE |
-| 0x0008C040 | LINK_CONFIG_0 | 0x80085800 | Cấu hình link |
-| 0x0008C1C0 | PL_LINK_RATE | 0x00240036 | Tốc độ link PHY |
-| 0x0008C2C0 | CYA_0 | 0x068731B3 | Cấu hình CYA |
-| 0x00088084 | PHY_CAP | (orig & ~0xF) \| 2 | Khả năng PHY (nibble tốc độ) |
-| 0x000880A8 | PHY_CTL2 | (orig & ~0xF) \| 2 | Điều khiển 2 PHY (nibble tốc độ) |
+### Bối cảnh: tại sao thẻ bị khóa ở Gen1?
 
-### Retrain PCIe
+CMP 30HX (silicon TU116) về mặt vật lý có khả năng PCIe Gen2 x4 (5.0 GT/s mỗi lane). Tuy nhiên, firmware **GSP (GPU System Processor)** của driver nvidia ép link PCIe xuống Gen1 (2.5 GT/s) trong quá trình khởi tạo driver. Đây là chính sách ở mức firmware, không phải giới hạn phần cứng, và không có cách nào được hỗ trợ để ghi đè:
 
-- LnkCtl bit 5 (0x0020) = retrain
-- Luân phiên giữa GPU và root port
-- Tối đa 6 lần thử
-- Ngủ 300ms + 2200ms giữa các lần thử
+- `EnablePCIeGen3=1`: không được triển khai trong open kernel module
+- `EnableGpuFirmware=0`: tắt GSP nhưng vẫn reset link về Gen1
+- Truy cập BAR0 từ userspace: bị driver chặn (`mmap: Invalid argument`)
+
+Kết quả: thẻ chạy ở một nửa băng thông PCIe tiềm năng (~1 GB/s thay vì ~2 GB/s trên x4).
+
+### Chìa khóa
+
+Chặn BAR0 chỉ được thực thi **ở mức userspace**. Driver từ chối `mmap()` của file sysfs `resource0`, và mmap handler của open module từ chối truy cập từ userspace. Nhưng đây là chính sách phần mềm, không phải khóa phần cứng.
+
+Một module kernel chạy ở **ring 0** có thể ánh xạ BAR0 trực tiếp bằng `pci_iomap()`, ngay cả khi driver nvidia đang bind vào thiết bị. Hệ thống con PCI cho phép điều này — các driver của kernel liên tục làm kiểu truy cập MMIO này. Một khi có thể ghi vào BAR0, chúng ta có thể lập trình lại PHY.
+
+### Hoạt động của module, từng bước
+
+Khi `phy_gen2_injector.ko` được nạp (`insmod`/`modprobe`), `phy_init()` của nó chạy:
+
+1. **Tìm thiết bị.** Quét mọi bus/slot PCI tìm vendor `0x10de` (NVIDIA) + device `0x2189` (CMP 30HX). Điều này làm module không phụ thuộc BDF — hoạt động bất kể thẻ ở khe nào. Tham số tùy chọn `cmp_bdf=` cho phép ép một địa chỉ cụ thể.
+
+2. **Thoát sớm nếu đã mở khóa.** Đọc thanh ghi PCIe Link Status (LnkSta). Nếu trường tốc độ đã đọc `2` (Gen2), module không làm gì và thoát sạch. Điều này làm nó an toàn khi nạp lặp lại.
+
+3. **Ánh xạ BAR0.** Gọi `pci_iomap(gpu, 0, 0)` để ánh xạ BAR0 của GPU (cửa sổ thanh ghi MMIO) vào không gian địa chỉ ảo kernel. Nếu thất bại, dùng `ioremap()` làm fallback. BAR0 chứa các thanh ghi điều khiển của GPU, bao gồm PHY.
+
+4. **Chờ nvidia khởi tạo xong.** Ngủ `init_delay_ms` (mặc định 3000 ms). Driver nvidia ép Gen1 *trong* quá trình init của nó; chúng ta phải để nó kết thúc trước khi lập trình lại PHY, nếu không nvidia sẽ ghi đè thay đổi của chúng ta.
+
+5. **Nạp cấu hình PHY Gen2.** Ghi một chuỗi giá trị cụ thể vào các thanh ghi PHY trong BAR0 (xem bảng thanh ghi bên dưới). Điều này lập trình lại tốc độ link mục tiêu của PHY từ Gen1 sang Gen2.
+
+6. **Xác minh việc nạp.** Đọc lại `PHY_CAP` và `PHY_CTL2` và xác nhận nibble tốc độ của chúng bằng `2`. Nếu xác minh thất bại, module hủy với lỗi và để link ở Gen1 (không gây hại).
+
+7. **Kích hoạt retrain PCIe.** Đặt bit **Retrain Link** (bit 5) trong thanh ghi PCIe Link Control. Điều này báo cho link partner thương lượng lại tốc độ và độ rộng. Module luân phiên retrain giữa endpoint GPU và root port phía trên, vì cả hai phía đều có thể khởi tạo thương lượng lại.
+
+8. **Xác nhận thành công.** Sau mỗi lần thử retrain, đọc lại LnkSta. Khi trường tốc độ đọc `2`, link giờ là Gen2 (5.0 GT/s) và module báo thành công. Thử lại tối đa `max_attempts` (mặc định 6) lần, ngủ 300 ms + 2200 ms giữa các lần.
+
+### Chuỗi nạp thanh ghi PHY
+
+Đây là các offset BAR0 được ghi trong bước 5, theo thứ tự. Các giá trị đến từ chuỗi lập trình PHY TU116 được cộng đồng tài liệu hóa (xem [CREDITS.vi.md](CREDITS.vi.md)):
+
+| Offset | Thanh ghi | Giá trị ghi | Mục đích |
+|--------|-----------|-------------|-----------|
+| `0x0008841C` | PRIV_MISC_1 | `0xE0B42D00` | Mở khóa cấu hình PRIV khác |
+| `0x0008872C` | XVE_OVR | `0x00000006` | Ghi đè XVE (cho phép ghi PHY) |
+| `0x0008C040` | LINK_CONFIG_0 | `0x80085800` | Cấu hình link |
+| `0x0008C1C0` | PL_LINK_RATE | `0x00240036` | Mục tiêu tốc độ link PHY |
+| `0x0008C2C0` | CYA_0 | `0x068731B3` | Cấu hình CYA (clock/PLL) |
+| `0x00088084` | PHY_CAP | `(orig & ~0xF) \| 2` | Đặt nibble tốc độ về 2 (Gen2) |
+| `0x000880A4` | PHY_CAP_AUX | `0x00000006` | PHY cap phụ |
+| `0x000880F0` | PHY_CAP_AUX2 | `0x00000006` | PHY cap phụ 2 |
+| `0x000880A8` | PHY_CTL2 | `(orig & ~0xF) \| 2` | Đặt nibble tốc độ về 2 (Gen2) |
+
+Các lần ghi vào `PHY_CAP` và `PHY_CTL2` giữ nguyên 28 bit trên của thanh ghi và chỉ thay đổi nibble thấp (mục tiêu tốc độ) thành `2`.
+
+### Cơ chế retrain PCIe
+
+Thanh ghi **Link Control** PCIe (config space, offset `0x10` từ khả năng PCIe) có bit **Retrain Link** tại bit 5 (`0x0020`). Ghi `1` vào đó ép link vật lý thương lượng lại tốc độ và độ rộng với link partner.
+
+Module luân phiên giữa:
+- **Endpoint GPU** (thiết bị kiểu `0000:02:00.0`)
+- **Root port phía trên** (bridge PCI phía trên GPU, ví dụ `0000:00:06.0`)
+
+Luân phiên quan trọng vì retrain có thể được khởi tạo từ cả hai phía của link, và một số root port chỉ phản hồi request retrain từ phía riêng của nó. Sau mỗi lần thử, module đọc **Link Status** (LnkSta, offset `0x12`) để kiểm tra tốc độ đã thương lượng.
 
 ### Mã hóa tốc độ PCIe (LnkSta)
 
-| Giá trị | Tốc độ |
-|---------|--------|
-| 0x1 | 2.5 GT/s (Gen1) |
-| 0x2 | 5.0 GT/s (Gen2) |
-| 0x3 | 8.0 GT/s (Gen3) |
-| 0x4 | 16.0 GT/s (Gen4) |
+4 bit thấp của thanh ghi Link Status mã hóa tốc độ đã thương lượng:
+
+| Giá trị | Tốc độ | Ghi chú |
+|---------|--------|---------|
+| `0x1` | 2.5 GT/s | Gen1 (mặc định bị khóa) |
+| `0x2` | 5.0 GT/s | **Gen2 (mục tiêu của chúng ta)** |
+| `0x3` | 8.0 GT/s | Gen3 |
+| `0x4` | 16.0 GT/s | Gen4 |
+
+### Tại sao điều này an toàn
+
+- **Không sửa driver hay kernel.** Đây là module loadable độc lập; driver nvidia và kernel còn nguyên.
+- **Không flash firmware.** Chỉ ghi các thanh ghi PHY bay hơi trong BAR0. Không có gì được lưu vào firmware GPU.
+- **Có thể đảo ngược hoàn toàn.** Ở lần khởi động lại tiếp theo (hoặc `rmmod`), driver nvidia khởi tạo lại và ép Gen1 lần nữa. Để khôi phục Gen1, chỉ cần gỡ module hoặc khởi động lại.
+- **Targeting thiết bị chính xác.** Module chỉ chạm vào thiết bị khớp `10de:2189`. GPU khác (bao gồm thẻ NVIDIA thứ hai trong cùng máy) không bao giờ bị chạm.
+- **Thất bại an toàn.** Nếu nạp PHY hoặc xác minh thất bại, module hủy và link ở lại Gen1. Không có trạng thái "mở khóa nửa vời".
+- **Idempotent.** Nạp nó khi link đã ở Gen2 là no-op.
+
+### Giới hạn và cảnh báo
+
+- **Cần driver nvidia đã nạp.** Module ánh xạ BAR0 sau khi nvidia đã khởi tạo; nếu nvidia chưa nạp, dịch vụ chờ tối đa 60 s.
+- **Chỉ TU116 / CMP 30HX.** Các offset thanh ghi PHY cụ thể cho silicon này. GPU đào coin khác (CMP 40HX, v.v.) có layout khác và không được module này hỗ trợ.
+- **Nhạy cảm với phiên bản driver.** Các offset và giá trị thanh ghi được xác nhận với nvidia driver 620.x+. Một bản cập nhật driver lớn có thể thay đổi layout PHY; nếu vậy, việc nạp sẽ thất bại xác minh và link ở lại Gen1 (an toàn, nhưng không mở khóa). Kiểm tra `dmesg | grep phy_gen2` sau các bản cập nhật driver.
+- **Gen2 là trần.** PHY TU116 trong thẻ này sẽ không vượt quá Gen2 dù silicon hỗ trợ nhiều hơn; việc nạp target Gen2 cụ thể.
 
 ## Hiệu năng
 

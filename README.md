@@ -268,35 +268,100 @@ sudo rm /usr/local/bin/phy-gen2-injector.sh
 sudo systemctl daemon-reload
 ```
 
-## Technical architecture
+## How the kernel module works
 
-### PHY registers used
+This section explains the internals of `phy_gen2_injector.ko` so you can understand, audit, and trust what it does to your hardware.
 
-| Offset | Register | Value | Purpose |
-|--------|----------|-------|---------|
-| 0x0008841C | PRIV_MISC_1 | 0xE0B42D00 | PRIV miscellaneous config |
-| 0x0008872C | XVE_OVR | 0x00000006 | XVE override |
-| 0x0008C040 | LINK_CONFIG_0 | 0x80085800 | Link configuration |
-| 0x0008C1C0 | PL_LINK_RATE | 0x00240036 | PHY link rate |
-| 0x0008C2C0 | CYA_0 | 0x068731B3 | CYA configuration |
-| 0x00088084 | PHY_CAP | (orig & ~0xF) \| 2 | PHY capability (speed nibble) |
-| 0x000880A8 | PHY_CTL2 | (orig & ~0xF) \| 2 | PHY control 2 (speed nibble) |
+### Background: why is the card locked to Gen1?
 
-### PCIe retrain
+The CMP 30HX (TU116 silicon) is physically capable of PCIe Gen2 x4 (5.0 GT/s per lane). However, the NVIDIA driver's **GSP (GPU System Processor) firmware** forces the PCIe link down to Gen1 (2.5 GT/s) during driver initialization. This is a firmware-level policy, not a hardware limitation, and there is no supported way to override it:
 
-- LnkCtl bit 5 (0x0020) = retrain
-- Alternate between GPU and root port
-- Up to 6 attempts
-- Sleep 300ms + 2200ms between attempts
+- `EnablePCIeGen3=1` — not implemented in the open kernel module
+- `EnableGpuFirmware=0` — disables GSP but still resets the link to Gen1
+- Userspace BAR0 access — blocked by the driver (`mmap: Invalid argument`)
+
+The result: the card runs at half its potential PCIe bandwidth (~1 GB/s instead of ~2 GB/s on x4).
+
+### The key insight
+
+The BAR0 block is enforced **only at the userspace level**. The driver rejects `mmap()` of the `resource0` sysfs file, and the open module's mmap handler refuses userspace access. But this is a software policy, not a hardware lock.
+
+A kernel module running in **ring 0** can map BAR0 directly with `pci_iomap()`, even while the nvidia driver is bound to the device. The PCI subsystem permits this — the kernel's own drivers do exactly this kind of MMIO access all the time. Once we can write to BAR0, we can reprogram the PHY.
+
+### Module operation, step by step
+
+When `phy_gen2_injector.ko` is loaded (`insmod`/`modprobe`), its `phy_init()` runs:
+
+1. **Find the device.** Scan every PCI bus/slot for vendor `0x10de` (NVIDIA) + device `0x2189` (CMP 30HX). This makes the module BDF-agnostic — it works no matter which slot the card is in. An optional `cmp_bdf=` parameter lets you force a specific address.
+
+2. **Early exit if already unlocked.** Read the PCIe Link Status register (LnkSta). If the speed field already reads `2` (Gen2), the module does nothing and exits cleanly. This makes it safe to load repeatedly.
+
+3. **Map BAR0.** Call `pci_iomap(gpu, 0, 0)` to map the GPU's BAR0 (the MMIO register window) into kernel virtual address space. If that fails, fall back to `ioremap()`. BAR0 holds the GPU's control registers, including the PHY.
+
+4. **Wait for nvidia to finish initializing.** Sleep `init_delay_ms` (default 3000 ms). The nvidia driver forces Gen1 *during* its init; we must let it finish before reprogramming the PHY, or nvidia would overwrite our changes.
+
+5. **Inject the Gen2 PHY configuration.** Write a specific sequence of values to PHY registers in BAR0 (see the register table below). This reprograms the PHY's target link speed from Gen1 to Gen2.
+
+6. **Verify the injection.** Read back `PHY_CAP` and `PHY_CTL2` and confirm their speed nibble equals `2`. If verification fails, the module aborts with an error and leaves the link at Gen1 (no harm done).
+
+7. **Trigger PCIe retrain.** Set the **Retrain Link** bit (bit 5) in the PCIe Link Control register. This tells the link partner to renegotiate speed and width. The module alternates retraining between the GPU endpoint and its upstream root port, because either side can initiate the renegotiation.
+
+8. **Confirm success.** After each retrain attempt, read LnkSta again. When the speed field reads `2`, the link is now Gen2 (5.0 GT/s) and the module reports success. It retries up to `max_attempts` (default 6) times, sleeping 300 ms + 2200 ms between attempts.
+
+### PHY register injection sequence
+
+These are the BAR0 offsets written during step 5, in order. The values come from the TU116 PHY programming sequence documented by the community (see [CREDITS.md](CREDITS.md)):
+
+| Offset | Register | Value written | Purpose |
+|--------|----------|---------------|---------|
+| `0x0008841C` | PRIV_MISC_1 | `0xE0B42D00` | Unlock PRIV miscellaneous config |
+| `0x0008872C` | XVE_OVR | `0x00000006` | XVE override (enable PHY writes) |
+| `0x0008C040` | LINK_CONFIG_0 | `0x80085800` | Link configuration |
+| `0x0008C1C0` | PL_LINK_RATE | `0x00240036` | PHY link rate target |
+| `0x0008C2C0` | CYA_0 | `0x068731B3` | CYA (clock/PLL) configuration |
+| `0x00088084` | PHY_CAP | `(orig & ~0xF) \| 2` | Set speed nibble to 2 (Gen2) |
+| `0x000880A4` | PHY_CAP_AUX | `0x00000006` | PHY cap auxiliary |
+| `0x000880F0` | PHY_CAP_AUX2 | `0x00000006` | PHY cap auxiliary 2 |
+| `0x000880A8` | PHY_CTL2 | `(orig & ~0xF) \| 2` | Set speed nibble to 2 (Gen2) |
+
+The `PHY_CAP` and `PHY_CTL2` writes preserve the upper 28 bits of the register and only change the low nibble (the speed target) to `2`.
+
+### PCIe retrain mechanism
+
+The PCIe **Link Control** register (config space, offset `0x10` from the PCIe capability) has a **Retrain Link** bit at bit 5 (`0x0020`). Writing `1` to it forces the physical link to renegotiate its speed and width with the link partner.
+
+The module alternates between:
+- **The GPU endpoint** (`0000:02:00.0`-style device)
+- **The upstream root port** (the PCI bridge above the GPU, e.g. `0000:00:06.0`)
+
+Alternating matters because the retrain can be initiated from either side of the link, and some root ports only respond to retrain requests from their own side. After each attempt the module reads **Link Status** (LnkSta, offset `0x12`) to check the negotiated speed.
 
 ### PCIe speed encoding (LnkSta)
 
-| Value | Speed |
-|-------|-------|
-| 0x1 | 2.5 GT/s (Gen1) |
-| 0x2 | 5.0 GT/s (Gen2) |
-| 0x3 | 8.0 GT/s (Gen3) |
-| 0x4 | 16.0 GT/s (Gen4) |
+The low 4 bits of the Link Status register encode the negotiated speed:
+
+| Value | Speed | Notes |
+|-------|-------|-------|
+| `0x1` | 2.5 GT/s | Gen1 (the locked default) |
+| `0x2` | 5.0 GT/s | **Gen2 (our target)** |
+| `0x3` | 8.0 GT/s | Gen3 |
+| `0x4` | 16.0 GT/s | Gen4 |
+
+### Why this is safe
+
+- **No driver or kernel modification.** It is a standalone loadable module; the nvidia driver and kernel are untouched.
+- **No firmware flashing.** It only writes volatile PHY registers in BAR0. Nothing is persisted to GPU firmware.
+- **Fully reversible.** On the next reboot (or `rmmod`), the nvidia driver re-initializes and forces Gen1 again. To restore Gen1, simply unload the module or reboot.
+- **Surgical device targeting.** The module only touches the device matching `10de:2189`. Other GPUs (including a second NVIDIA card in the same machine) are never touched.
+- **Fails safe.** If the PHY injection or verification fails, the module aborts and the link stays at Gen1. There is no "half-unlocked" state.
+- **Idempotent.** Loading it when the link is already Gen2 is a no-op.
+
+### Limitations and caveats
+
+- **Requires the nvidia driver loaded.** The module maps BAR0 after nvidia has initialized; if nvidia is not loaded, the service waits up to 60 s for it.
+- **TU116 / CMP 30HX only.** The PHY register offsets are specific to this silicon. Other mining GPUs (CMP 40HX, etc.) have different layouts and are not supported by this module.
+- **Driver-version sensitive.** The register offsets and values were validated against nvidia driver 620.x+. A major driver update could change the PHY layout; if so, the injection would fail verification and the link would stay at Gen1 (safe, but no unlock). Check `dmesg | grep phy_gen2` after driver updates.
+- **Gen2 is the ceiling.** The TU116 PHY in this card will not go beyond Gen2 even though the silicon supports more; the injection targets Gen2 specifically.
 
 ## Performance
 

@@ -268,35 +268,100 @@ sudo rm /usr/local/bin/phy-gen2-injector.sh
 sudo systemctl daemon-reload
 ```
 
-## Arquitectura técnica
+## Cómo funciona el módulo kernel
 
-### Registros PHY utilizados
+Esta sección explica los internals de `phy_gen2_injector.ko` para que puedas entender, auditar y confiar en lo que hace a tu hardware.
 
-| Offset | Registro | Valor | Propósito |
-|--------|----------|-------|-----------|
-| 0x0008841C | PRIV_MISC_1 | 0xE0B42D00 | Configuración miscelánea PRIV |
-| 0x0008872C | XVE_OVR | 0x00000006 | Override de XVE |
-| 0x0008C040 | LINK_CONFIG_0 | 0x80085800 | Configuración de link |
-| 0x0008C1C0 | PL_LINK_RATE | 0x00240036 | Rate de link PHY |
-| 0x0008C2C0 | CYA_0 | 0x068731B3 | Configuración CYA |
-| 0x00088084 | PHY_CAP | (orig & ~0xF) \| 2 | Capacidad PHY (nibble de velocidad) |
-| 0x000880A8 | PHY_CTL2 | (orig & ~0xF) \| 2 | Control 2 PHY (nibble de velocidad) |
+### Contexto: ¿por qué la tarjeta está bloqueada en Gen1?
 
-### Retrain PCIe
+La CMP 30HX (silicio TU116) es físicamente capaz de PCIe Gen2 x4 (5.0 GT/s por lane). Sin embargo, el firmware **GSP (GPU System Processor)** del driver nvidia fuerza el link PCIe a Gen1 (2.5 GT/s) durante la inicialización del driver. Esta es una política a nivel de firmware, no una limitación de hardware, y no hay forma soportada de anularla:
 
-- LnkCtl bit 5 (0x0020) = retrain
-- Alternar entre GPU y root port
-- Hasta 6 intentos
-- Sleep 300ms + 2200ms entre intentos
+- `EnablePCIeGen3=1`: no implementado en el módulo kernel open
+- `EnableGpuFirmware=0`: desactiva GSP pero igualmente resetea el link a Gen1
+- Acceso BAR0 desde userspace: bloqueado por el driver (`mmap: Invalid argument`)
+
+Resultado: la tarjeta corre a la mitad de su ancho de banda PCIe potencial (~1 GB/s en vez de ~2 GB/s en x4).
+
+### La clave
+
+El bloqueo de BAR0 se aplica **solo a nivel de userspace**. El driver rechaza el `mmap()` del archivo sysfs `resource0`, y el handler de mmap del módulo open rechaza el acceso desde userspace. Pero esta es una política de software, no un bloqueo de hardware.
+
+Un módulo kernel corriendo en **ring 0** puede mapear BAR0 directamente con `pci_iomap()`, incluso mientras el driver nvidia está bound al dispositivo. El subsistema PCI lo permite — los drivers del kernel hacen este tipo de acceso MMIO todo el tiempo. Una vez que podemos escribir en BAR0, podemos reprogramar el PHY.
+
+### Operación del módulo, paso a paso
+
+Cuando se carga `phy_gen2_injector.ko` (`insmod`/`modprobe`), su `phy_init()` ejecuta:
+
+1. **Encontrar el dispositivo.** Escanea todos los buses/slots PCI buscando vendor `0x10de` (NVIDIA) + device `0x2189` (CMP 30HX). Esto hace al módulo agnóstico al BDF — funciona sin importar en qué slot esté la tarjeta. Un parámetro opcional `cmp_bdf=` permite forzar una dirección específica.
+
+2. **Salida temprana si ya está desbloqueado.** Lee el registro PCIe Link Status (LnkSta). Si el campo de velocidad ya lee `2` (Gen2), el módulo no hace nada y sale limpio. Esto lo hace seguro de cargar repetidamente.
+
+3. **Mapear BAR0.** Llama `pci_iomap(gpu, 0, 0)` para mapear el BAR0 de la GPU (la ventana de registros MMIO) al espacio de direcciones virtual del kernel. Si falla, usa `ioremap()` como fallback. BAR0 contiene los registros de control de la GPU, incluido el PHY.
+
+4. **Esperar a que nvidia termine de inicializar.** Duerme `init_delay_ms` (default 3000 ms). El driver nvidia fuerza Gen1 *durante* su init; debemos dejar que termine antes de reprogramar el PHY, o nvidia sobrescribiría nuestros cambios.
+
+5. **Inyectar la configuración PHY Gen2.** Escribe una secuencia específica de valores en los registros PHY de BAR0 (ver tabla de registros abajo). Esto reprograma la velocidad de link objetivo del PHY de Gen1 a Gen2.
+
+6. **Verificar la inyección.** Lee de vuelta `PHY_CAP` y `PHY_CTL2` y confirma que su nibble de velocidad equals `2`. Si la verificación falla, el módulo aborta con error y deja el link en Gen1 (sin daño).
+
+7. **Disparar el retrain PCIe.** Setea el bit **Retrain Link** (bit 5) en el registro PCIe Link Control. Esto le dice al link partner renegociar velocidad y anchura. El módulo alterna el retrain entre el endpoint de la GPU y su root port upstream, porque cualquiera de los dos lados puede iniciar la renegociación.
+
+8. **Confirmar éxito.** Después de cada intento de retrain, lee LnkSta de nuevo. Cuando el campo de velocidad lee `2`, el link ahora es Gen2 (5.0 GT/s) y el módulo reporta éxito. Reintenta hasta `max_attempts` (default 6) veces, durmiendo 300 ms + 2200 ms entre intentos.
+
+### Secuencia de inyección de registros PHY
+
+Estos son los offsets de BAR0 escritos durante el paso 5, en orden. Los valores provienen de la secuencia de programación PHY del TU116 documentada por la comunidad (ver [CREDITS.md](CREDITS.es.md)):
+
+| Offset | Registro | Valor escrito | Propósito |
+|--------|----------|---------------|-----------|
+| `0x0008841C` | PRIV_MISC_1 | `0xE0B42D00` | Desbloquear config miscelánea PRIV |
+| `0x0008872C` | XVE_OVR | `0x00000006` | Override XVE (habilitar escrituras PHY) |
+| `0x0008C040` | LINK_CONFIG_0 | `0x80085800` | Configuración de link |
+| `0x0008C1C0` | PL_LINK_RATE | `0x00240036` | Objetivo de rate de link PHY |
+| `0x0008C2C0` | CYA_0 | `0x068731B3` | Configuración CYA (clock/PLL) |
+| `0x00088084` | PHY_CAP | `(orig & ~0xF) \| 2` | Setear nibble de velocidad a 2 (Gen2) |
+| `0x000880A4` | PHY_CAP_AUX | `0x00000006` | PHY cap auxiliar |
+| `0x000880F0` | PHY_CAP_AUX2 | `0x00000006` | PHY cap auxiliar 2 |
+| `0x000880A8` | PHY_CTL2 | `(orig & ~0xF) \| 2` | Setear nibble de velocidad a 2 (Gen2) |
+
+Las escrituras a `PHY_CAP` y `PHY_CTL2` preservan los upper 28 bits del registro y solo cambian el nibble bajo (el objetivo de velocidad) a `2`.
+
+### Mecanismo de retrain PCIe
+
+El registro **Link Control** PCIe (config space, offset `0x10` desde la capacidad PCIe) tiene un bit **Retrain Link** en el bit 5 (`0x0020`). Escribir `1` en él fuerza al link físico a renegociar su velocidad y anchura con el link partner.
+
+El módulo alterna entre:
+- **El endpoint de la GPU** (dispositivo estilo `0000:02:00.0`)
+- **El root port upstream** (el bridge PCI sobre la GPU, ej. `0000:00:06.0`)
+
+Alternar importa porque el retrain puede ser iniciado desde cualquiera de los dos lados del link, y algunos root ports solo responden a requests de retrain desde su propio lado. Después de cada intento el módulo lee **Link Status** (LnkSta, offset `0x12`) para chequear la velocidad negociada.
 
 ### Encoding de velocidad PCIe (LnkSta)
 
-| Valor | Velocidad |
-|-------|-----------|
-| 0x1 | 2.5 GT/s (Gen1) |
-| 0x2 | 5.0 GT/s (Gen2) |
-| 0x3 | 8.0 GT/s (Gen3) |
-| 0x4 | 16.0 GT/s (Gen4) |
+Los lower 4 bits del registro Link Status codifican la velocidad negociada:
+
+| Valor | Velocidad | Notas |
+|-------|-----------|-------|
+| `0x1` | 2.5 GT/s | Gen1 (el default bloqueado) |
+| `0x2` | 5.0 GT/s | **Gen2 (nuestro objetivo)** |
+| `0x3` | 8.0 GT/s | Gen3 |
+| `0x4` | 16.0 GT/s | Gen4 |
+
+### Por qué esto es seguro
+
+- **Sin modificar driver ni kernel.** Es un módulo loadable standalone; el driver nvidia y el kernel quedan intactos.
+- **Sin flashear firmware.** Solo escribe registros PHY volátiles en BAR0. Nada se persiste al firmware de la GPU.
+- **Totalmente reversible.** En el próximo reboot (o `rmmod`), el driver nvidia se reinicializa y fuerza Gen1 de nuevo. Para restaurar Gen1, simplemente descarga el módulo o reinicia.
+- **Targeting quirúrgico del dispositivo.** El módulo solo toca el dispositivo que matchea `10de:2189`. Otros GPUs (incluida una segunda tarjeta NVIDIA en la misma máquina) nunca son tocados.
+- **Falla seguro.** Si la inyección PHY o la verificación falla, el módulo aborta y el link queda en Gen1. No hay estado "medio desbloqueado".
+- **Idempotente.** Cargarlo cuando el link ya está en Gen2 es un no-op.
+
+### Limitaciones y advertencias
+
+- **Requiere el driver nvidia cargado.** El módulo mapea BAR0 después de que nvidia se inicializó; si nvidia no está cargado, el servicio espera hasta 60 s.
+- **Solo TU116 / CMP 30HX.** Los offsets de registros PHY son específicos de este silicio. Otros GPUs de mining (CMP 40HX, etc.) tienen layouts diferentes y no son soportados por este módulo.
+- **Sensible a la versión del driver.** Los offsets y valores de registros fueron validados contra nvidia driver 620.x+. Un update mayor del driver podría cambiar el layout PHY; en ese caso la inyección fallaría la verificación y el link quedaría en Gen1 (seguro, pero sin unlock). Chequea `dmesg | grep phy_gen2` después de updates del driver.
+- **Gen2 es el techo.** El PHY del TU116 en esta tarjeta no irá más allá de Gen2 aunque el silicio soporte más; la inyección targetea Gen2 específicamente.
 
 ## Rendimiento
 

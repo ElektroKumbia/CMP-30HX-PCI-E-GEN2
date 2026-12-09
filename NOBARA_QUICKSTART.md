@@ -48,7 +48,7 @@ sudo dnf install gcc make
 ### Option 1: Automatic (recommended)
 
 ```bash
-cd "/home/lucas/Documentos/CMP 30HX PCI-E GEN2"
+cd cmp30hx-gen2-unlock   # or wherever you cloned this repo
 sudo ./install.sh
 ```
 
@@ -60,7 +60,7 @@ The script will verify everything and configure automatically:
 ### Option 2: Manual
 
 ```bash
-cd "/home/lucas/Documentos/CMP 30HX PCI-E GEN2"
+cd cmp30hx-gen2-unlock   # or wherever you cloned this repo
 
 # Build (in a space-free directory)
 mkdir /tmp/build && cp phy_gen2_injector.c Makefile /tmp/build/ && cd /tmp/build
