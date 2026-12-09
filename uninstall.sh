@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# uninstall.sh - Uninstaller for PHY Gen2 Injector (CMP 30HX)
+# uninstall.sh - Uninstaller for PHY Gen2 Injector (CMP 30HX) v2.0
 #
 # Usage: sudo ./uninstall.sh
 #

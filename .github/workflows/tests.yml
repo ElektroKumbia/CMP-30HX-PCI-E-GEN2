@@ -1,0 +1,45 @@
+name: tests
+
+on:
+  push:
+    branches: [master, main, "feature/**", "release/**"]
+  pull_request:
+    branches: [master, main]
+
+jobs:
+  unit-tests:
+    name: Unit tests (pure logic, no hardware)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and run unit tests
+        run: |
+          gcc -std=gnu11 -Wall -Wextra -Werror -O2 -Iinclude \
+            tests/unit/test_logic.c -o /tmp/phy_gen2_test
+          /tmp/phy_gen2_test
+
+  installer-tests:
+    name: Installer tests (simulated, no system changes)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run installer test suite
+        run: |
+          chmod +x tests/installer/run_tests.sh
+          ./tests/installer/run_tests.sh
+
+  script-syntax:
+    name: Shell script syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: bash -n on all scripts
+        run: |
+          for f in install.sh uninstall.sh detect.sh diagnose.sh \
+                   tests/installer/run_tests.sh; do
+            echo "checking $f"
+            bash -n "$f"
+          done

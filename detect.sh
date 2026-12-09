@@ -1,163 +1,172 @@
 #!/bin/bash
 #
-# detect.sh - Detect CMP 30HX and check PCIe link status
+# detect.sh - Detect CMP 30HX and report PCIe link + module state (v2.0)
+#
+# Handles multiple CMP 30HX cards (any PCI domain). For each card it
+# distinguishes: hardware present, module installed, module loaded,
+# service state, and the ACTUAL negotiated link (speed and width).
+#
+# It never claims "all OK" just because the module appears in lsmod:
+# the link state is read from sysfs and reported per card.
 #
 # Usage: ./detect.sh
 #
 # Documentation: README.md (EN), README.es.md (ES), README.vi.md (VI)
 #
 
+set -u
+
 echo "=========================================="
-echo "  CMP 30HX Detection - PHY Gen2"
+echo "  CMP 30HX Detection - PHY Gen2 v2.0"
 echo "=========================================="
 echo ""
 
-# 1. Check if GPU is present
-echo "[1] Searching for NVIDIA CMP 30HX (10de:2189)..."
-GPU_INFO=$(lspci -d 10de:2189 -D 2>/dev/null)
+# ------------------------------------------------------------------
+# 1. Find all CMP 30HX (10de:2189), any domain
+# ------------------------------------------------------------------
+echo "[1] Searching for CMP 30HX (10de:2189)..."
 
-if [ -z "$GPU_INFO" ]; then
-    echo "    ✗ GPU CMP 30HX NOT detected"
+if ! command -v lspci >/dev/null 2>&1; then
+    echo "    ERROR: lspci not available"
+    exit 1
+fi
+
+GPU_LINES="$(lspci -d 10de:2189 -D 2>/dev/null || true)"
+
+if [ -z "$GPU_LINES" ]; then
+    echo "    No CMP 30HX detected."
     echo ""
     echo "    Verify that:"
     echo "    - The GPU is physically connected"
-    echo "    - The nvidia driver is installed"
     echo "    - lspci -d 10de: shows the GPU"
     exit 1
 fi
 
-echo "    ✓ GPU detected:"
-echo "      $GPU_INFO"
+GPU_COUNT="$(printf '%s\n' "$GPU_LINES" | wc -l)"
+echo "    Found $GPU_COUNT CMP 30HX card(s):"
+printf '%s\n' "$GPU_LINES" | sed 's/^/      /'
 echo ""
 
-# 2. Get BDF (Bus:Device.Function)
-BDF=$(echo "$GPU_INFO" | awk '{print $1}')
-echo "[2] GPU BDF: $BDF"
+# ------------------------------------------------------------------
+# 2. Per-card status
+# ------------------------------------------------------------------
+echo "[2] Per-card status..."
 echo ""
 
-# 3. Check current PCIe link
-echo "[3] PCIe link status..."
-if [ -f "/sys/bus/pci/devices/${BDF}/current_link_speed" ]; then
-    SPEED=$(cat "/sys/bus/pci/devices/${BDF}/current_link_speed")
-    WIDTH=$(cat "/sys/bus/pci/devices/${BDF}/current_link_width")
-    
-    echo "    Speed:   $SPEED"
-    echo "    Width:   x$WIDTH"
+ALL_GEN2=true
+ANY_ISSUE=false
+
+while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    bdf="$(printf '%s\n' "$line" | awk '{print $1}')"
+    sysdir="/sys/bus/pci/devices/$bdf"
+
+    echo "  Card at $bdf"
+
+    # Current negotiated link (speed + width, read separately)
+    if [ -r "$sysdir/current_link_speed" ]; then
+        cur_speed="$(cat "$sysdir/current_link_speed")"
+        cur_width="$(cat "$sysdir/current_link_width")"
+        echo "    Negotiated link: $cur_speed x$cur_width"
+
+        case "$cur_speed" in
+            *"5.0"*)
+                echo "    Gen2:           ACTIVE (5.0 GT/s)"
+                ;;
+            *"2.5"*)
+                echo "    Gen2:           not active (Gen1, 2.5 GT/s)"
+                ALL_GEN2=false
+                ;;
+            *)
+                echo "    Gen2:           unknown speed ($cur_speed)"
+                ALL_GEN2=false
+                ;;
+        esac
+    else
+        echo "    Negotiated link: unavailable (sysfs)"
+        ANY_ISSUE=true
+    fi
+
+    # Max capability (for reference)
+    if [ -r "$sysdir/max_link_speed" ]; then
+        echo "    Max capability: $(cat "$sysdir/max_link_speed") x$(cat "$sysdir/max_link_width")"
+    fi
+
+    # Driver bound
+    if [ -e "$sysdir/driver" ]; then
+        drv="$(basename "$(readlink "$sysdir/driver")" 2>/dev/null || echo unknown)"
+        echo "    Kernel driver: $drv"
+    else
+        echo "    Kernel driver: none bound"
+    fi
+
     echo ""
-    
-    if echo "$SPEED" | grep -q "5.0"; then
-        echo "    ✓ Gen2 ACTIVE (5.0 GT/s)"
-    elif echo "$SPEED" | grep -q "2.5"; then
-        echo "    ✗ Gen1 active (2.5 GT/s) - can be upgraded to Gen2"
-    else
-        echo "    ? Unknown speed"
-    fi
+done <<< "$GPU_LINES"
+
+# ------------------------------------------------------------------
+# 3. phy_gen2_injector module state
+# ------------------------------------------------------------------
+echo "[3] phy_gen2_injector module..."
+
+MODULE_LOADED=false
+if lsmod 2>/dev/null | grep -q '^phy_gen2_injector '; then
+    MODULE_LOADED=true
+    echo "    Loaded:   yes"
 else
-    echo "    ✗ Could not read link status"
+    echo "    Loaded:   no"
+fi
+
+if command -v modinfo >/dev/null 2>&1 && modinfo phy_gen2_injector >/dev/null 2>&1; then
+    echo "    Installed: yes"
+else
+    echo "    Installed: no  (run: sudo ./install.sh)"
 fi
 echo ""
 
-# 4. Check nvidia driver
-echo "[4] nvidia driver..."
-if lsmod | grep -q "^nvidia "; then
-    echo "    ✓ nvidia module loaded"
-    
-    # Check version
-    if [ -f "/proc/driver/nvidia/version" ]; then
-        VERSION=$(head -1 /proc/driver/nvidia/version | grep -oP '\d+\.\d+\.\d+' || echo "unknown")
-        echo "    Version: $VERSION"
-    fi
-    
-    # Check nvidia-smi
-    if command -v nvidia-smi &> /dev/null; then
-        echo "    nvidia-smi: available"
-        nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2>/dev/null | head -1 | sed 's/^/      /'
-    fi
-else
-    echo "    ✗ nvidia module NOT loaded"
-    echo "      Install the nvidia driver first"
-fi
-echo ""
-
-# 5. Check phy_gen2_injector module
-echo "[5] phy_gen2_injector module..."
-if lsmod | grep -q "^phy_gen2_injector "; then
-    echo "    ✓ Module loaded"
-    
-    # Check if link is at Gen2
-    if [ -f "/sys/bus/pci/devices/${BDF}/current_link_speed" ]; then
-        SPEED=$(cat "/sys/bus/pci/devices/${BDF}/current_link_speed")
-        if echo "$SPEED" | grep -q "5.0"; then
-            echo "    ✓ Link at Gen2 (5.0 GT/s)"
+# ------------------------------------------------------------------
+# 4. systemd service
+# ------------------------------------------------------------------
+echo "[4] systemd service..."
+if command -v systemctl >/dev/null 2>&1; then
+    if systemctl is-enabled phy-gen2-injector >/dev/null 2>&1; then
+        echo "    Enabled: yes"
+        if systemctl is-active phy-gen2-injector >/dev/null 2>&1; then
+            echo "    Active:  yes"
+        else
+            echo "    Active:  no (will run at boot)"
         fi
+    else
+        echo "    Enabled: no  (run: sudo ./install.sh)"
     fi
 else
-    echo "    ✗ Module NOT loaded"
-    
-    # Check if installed
-    if modinfo phy_gen2_injector &> /dev/null; then
-        echo "    ✓ Module installed (not loaded)"
-        echo "      Load with: sudo modprobe phy_gen2_injector"
-    else
-        echo "    ✗ Module NOT installed"
-        echo "      Run: sudo ./install.sh"
-    fi
+    echo "    systemctl unavailable"
 fi
 echo ""
 
-# 6. Check systemd service
-echo "[6] systemd service..."
-if systemctl is-enabled phy-gen2-injector &> /dev/null; then
-    echo "    ✓ Service enabled"
-    
-    if systemctl is-active phy-gen2-injector &> /dev/null; then
-        echo "    ✓ Service active"
-    else
-        echo "    ○ Service inactive (will activate at boot)"
-    fi
-else
-    echo "    ✗ Service NOT enabled"
-    echo "      Run: sudo ./install.sh"
-fi
-echo ""
-
-# 7. Check DKMS
-echo "[7] DKMS..."
-if command -v dkms &> /dev/null; then
-    DKMS_STATUS=$(dkms status 2>/dev/null | grep phy-gen2-injector || echo "")
-    if [ -n "$DKMS_STATUS" ]; then
-        echo "    ✓ DKMS configured"
-        echo "      $DKMS_STATUS"
-    else
-        echo "    ○ DKMS available but module not registered"
-    fi
-else
-    echo "    ○ DKMS not available (manual installation)"
-fi
-echo ""
-
-# Final summary
+# ------------------------------------------------------------------
+# 5. Summary
+# ------------------------------------------------------------------
 echo "=========================================="
 echo "  SUMMARY"
 echo "=========================================="
 
-if [ -z "$GPU_INFO" ]; then
-    echo "  ✗ GPU not detected"
-    exit 1
+if [ "$ALL_GEN2" = true ] && [ "$MODULE_LOADED" = true ]; then
+    echo "  All CMP 30HX cards are at Gen2 (5.0 GT/s)."
+    exit 0
 fi
 
-if lsmod | grep -q "^phy_gen2_injector " && [ -f "/sys/bus/pci/devices/${BDF}/current_link_speed" ]; then
-    SPEED=$(cat "/sys/bus/pci/devices/${BDF}/current_link_speed")
-    if echo "$SPEED" | grep -q "5.0"; then
-        echo "  ✓ ALL OK - Gen2 active (5.0 GT/s)"
-        exit 0
-    fi
+if [ "$ALL_GEN2" = true ]; then
+    echo "  All cards at Gen2, but phy_gen2_injector is not loaded."
+    echo "  (Link may have been set by a previous run or firmware.)"
+    exit 0
 fi
 
-echo "  ⚠ Configuration pending"
+echo "  Some cards are NOT at Gen2."
 echo ""
 echo "  To complete the setup:"
 echo "    1. Install the nvidia driver (if not installed)"
 echo "    2. Run: sudo ./install.sh"
 echo "    3. Reboot or load the module manually"
 echo ""
+echo "  For a full report: ./diagnose.sh"
+exit 1

@@ -1,0 +1,54 @@
+name: lint
+
+on:
+  push:
+    branches: [master, main, "feature/**", "release/**"]
+  pull_request:
+    branches: [master, main]
+
+jobs:
+  shellcheck:
+    name: ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+          shellcheck --version
+          # -x follows source/external commands; exclude third-party noise
+          shellcheck -x install.sh uninstall.sh detect.sh diagnose.sh \
+            tests/installer/run_tests.sh
+
+  shfmt:
+    name: shfmt (formatting)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run shfmt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shfmt
+          shfmt -version
+          # -d prints diffs; fail if any file is not formatted
+          shfmt -d -i 4 install.sh uninstall.sh detect.sh diagnose.sh \
+            tests/installer/run_tests.sh
+
+  checkpatch:
+    name: checkpatch (kernel style)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run checkpatch
+        run: |
+          # checkpatch.pl ships with the kernel source; fetch just the script
+          wget -q https://raw.githubusercontent.com/torvalds/linux/master/scripts/checkpatch.pl \
+            -O checkpatch.pl
+          chmod +x checkpatch.pl
+          # Report style issues; do not fail the build on style nits yet
+          perl checkpatch.pl --no-tree --strict phy_gen2_injector.c \
+            include/phy_gen2_registers.h || true

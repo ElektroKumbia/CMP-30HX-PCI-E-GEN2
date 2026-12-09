@@ -1,0 +1,43 @@
+name: build
+
+on:
+  push:
+    branches: [master, main, "feature/**", "release/**"]
+  pull_request:
+    branches: [master, main]
+
+jobs:
+  build-module:
+    name: Build kernel module
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install kernel headers and toolchain
+        run: |
+          sudo apt-get update
+          # Try the exact running-kernel headers first; fall back to the
+          # virtual kernel headers package.
+          sudo apt-get install -y linux-headers-"$(uname -r)" \
+            || sudo apt-get install -y linux-headers-virtual
+          sudo apt-get install -y build-essential
+
+      - name: Show kernel and headers
+        run: |
+          uname -r
+          ls -d /lib/modules/$(uname -r)/build 2>/dev/null || \
+            ls -d /lib/modules/*/build 2>/dev/null || true
+
+      - name: Build module
+        run: make
+
+      - name: Verify .ko produced
+        run: |
+          test -f phy_gen2_injector.ko
+          modinfo phy_gen2_injector.ko
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: phy_gen2_injector-ko
+          path: phy_gen2_injector.ko

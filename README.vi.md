@@ -11,6 +11,18 @@
 
 **Ngôn ngữ**: [English](README.md) | [Español](README.es.md) | [Tiếng Việt](README.vi.md)
 
+## Tài liệu
+
+| Tài liệu | Mục đích |
+|----------|----------|
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Thiết kế, thành phần, luồng dữ liệu, đường khôi phục |
+| [SECURITY.md](SECURITY.md) | Cơ chế an toàn và rủi ro còn lại (BAR0) |
+| [COMPATIBILITY.md](COMPATIBILITY.md) | Ma trận driver/kernel đã xác minh |
+| [TESTING.md](TESTING.md) | Cách chạy test unit/cài đặt/vật lý |
+| [CHANGELOG.md](CHANGELOG.md) | Danh sách thay đổi v2.0 đầy đủ |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Quy tắc phát triển và phong cách |
+| [docs/REGISTER_SEQUENCE.md](docs/REGISTER_SEQUENCE.md) | Trình tự thanh ghi PHY chính xác + cảnh báo |
+
 ## Mô tả
 
 Dự án này chứa module kernel `phy_gen2_injector.ko` mở khóa PCIe Gen2 (5.0 GT/s x4) trên GPU NVIDIA CMP 30HX (TU116), nhân đôi băng thông PCIe từ 2.5 GT/s lên 5.0 GT/s.
@@ -41,13 +53,25 @@ Chặn BAR0 chỉ ở mức userspace (sysfs `resource0`). Một module kernel �
 
 - ✅ **Không sửa driver nvidia** - Không cần patch hay biên dịch lại
 - ✅ **Không sửa kernel** - Module kernel tiêu chuẩn
-- ✅ **Tự động phát hiện BDF** - Tìm CMP 30HX theo device ID, hoạt động ở bất kỳ khe nào
+- ✅ **Tự động phát hiện BDF** - Tìm CMP 30HX theo device ID trên **tất cả các domain PCI**, hoạt động ở bất kỳ khe nào
 - ✅ **Tự động biên dịch lại** - Tích hợp DKMS
-- ✅ **Tự động kích hoạt** - Dịch vụ systemd khi khởi động
+- ✅ **Tự động kích hoạt** - Dịch vụ systemd khi khởi động + quy tắc udev cho hotplug
 - ✅ **Phát hiện thông minh** - Nếu link đã ở Gen2, không làm gì
 - ✅ **Chế độ dry-run** - Chẩn đoán mà không ghi
-- ✅ **Tự động cài đặt phụ thuộc** - Phát hiện và tự động cài headers/dkms/gcc
+- ✅ **Snapshot thanh ghi** - Trạng thái PHY gốc được lưu trước khi ghi bất kỳ gì (điểm khôi phục)
+- ✅ **Rollback tự động** - Bất kỳ lỗi nào khôi phục chỉ các thanh ghi đã ghi, đã xác minh
+- ✅ **Khôi phục tùy chọn khi gỡ** - `restore_on_exit` (mặc định TẮT): `PHY_CAP`/`PHY_CAP_AUX` là write-1-to-set và không thể xóa; khởi động lại là cách khôi phục đáng tin cậy (xem SECURITY.md)
+- ✅ **An toàn với nhiều thẻ** - Từ chối đoán khi có nhiều CMP; `cmp_bdf` rõ ràng chọn một
+- ✅ **Tự bật thiết bị** - Tự gọi `pci_enable_device()` (không phụ thuộc nvidia)
+- ✅ **Xác minh nghiêm ngặt** - Tham số, BDF, độ dài BAR0, danh tính chip, tất cả được kiểm tra
+- ✅ **Tự động cài đặt phụ thuộc** - Phát hiện và cài headers/dkms/gcc (với phê duyệt)
+- ✅ **Trình cài đặt idempotent** - An toàn khi chạy lại; `--dry-run` không xâm lấn
+- ✅ **Chẩn đoán** - `detect.sh` (nhanh) và `diagnose.sh` (đầy đủ, `--json`)
 - ✅ **Hỗ trợ Debian và Nobara** - Đã kiểm thử trên cả hai distro
+
+Xem [CHANGELOG.md](CHANGELOG.md) để biết danh sách thay đổi v2.0 đầy đủ và
+[ARCHITECTURE.md](ARCHITECTURE.md) / [SECURITY.md](SECURITY.md) cho chi tiết thiết
+kế và an toàn.
 
 ## Yêu cầu
 
@@ -151,10 +175,15 @@ sudo insmod phy_gen2_injector.ko cmp_bdf="0000:02:00.0"
 ```
 
 Tham số:
-- `init_delay_ms`: Độ trễ trước khi nạp (mặc định: 3000)
-- `max_attempts`: Số lần retrain tối đa (mặc định: 6)
-- `dry_run`: Chỉ đọc, không ghi (mặc định: 0)
-- `cmp_bdf`: BDF cụ thể của CMP 30HX (mặc định: trống = tự động quét theo device ID)
+- `init_delay_ms`: Độ trễ trước khi nạp, 0-60000 (mặc định: 3000)
+- `max_attempts`: Số lần retrain tối đa, 1-20 (mặc định: 6)
+- `dry_run`: Chỉ đọc, không ghi, 0/1 (mặc định: 0)
+- `cmp_bdf`: BDF cụ thể của CMP 30HX, định dạng `DDDD:BB:DD.F` (mặc định: trống = tự động phát hiện trên tất cả domain)
+- `restore_on_exit`: Cố gắng khôi phục thanh ghi PHY gốc khi `rmmod`, 0/1 (mặc định: 0 = không khôi phục; `PHY_CAP`/`PHY_CAP_AUX` là write-1-to-set và không thể xóa, và rollback một phần có thể làm thẻ rơi khỏi bus PCIe — khởi động lại là cách khôi phục đáng tin cậy. Xem SECURITY.md)
+- `strict_bar0`: Từ chối ghi nếu driver nvidia đã bind, 0/1 (mặc định: 0)
+
+> **Lưu ý:** khi có nhiều thẻ CMP 30HX và không có `cmp_bdf`, module
+> từ chối đoán và liệt kê các ứng viên. Đặt `cmp_bdf` để chọn một.
 
 ## Distro được hỗ trợ
 
@@ -347,14 +376,17 @@ Luân phiên quan trọng vì retrain có thể được khởi tạo từ cả 
 | `0x3` | 8.0 GT/s | Gen3 |
 | `0x4` | 16.0 GT/s | Gen4 |
 
-### Tại sao điều này an toàn
+### Tại sao điều này an toàn (và rủi ro còn lại ở đâu)
 
 - **Không sửa driver hay kernel.** Đây là module loadable độc lập; driver nvidia và kernel còn nguyên.
 - **Không flash firmware.** Chỉ ghi các thanh ghi PHY bay hơi trong BAR0. Không có gì được lưu vào firmware GPU.
-- **Có thể đảo ngược hoàn toàn.** Ở lần khởi động lại tiếp theo (hoặc `rmmod`), driver nvidia khởi tạo lại và ép Gen1 lần nữa. Để khôi phục Gen1, chỉ cần gỡ module hoặc khởi động lại.
-- **Targeting thiết bị chính xác.** Module chỉ chạm vào thiết bị khớp `10de:2189`. GPU khác (bao gồm thẻ NVIDIA thứ hai trong cùng máy) không bao giờ bị chạm.
-- **Thất bại an toàn.** Nếu nạp PHY hoặc xác minh thất bại, module hủy và link ở lại Gen1. Không có trạng thái "mở khóa nửa vời".
+- **Snapshot + rollback.** Trước khi ghi bất kỳ gì, module lưu giá trị gốc của mỗi thanh ghi sẽ sửa. Nếu bất kỳ việc ghi, xác minh, hoặc retrain thất bại, nó khôi phục **chỉ các thanh ghi đã thực sự ghi**, theo thứ tự ngược, xác minh mỗi lần khôi phục. Xem [SECURITY.md](SECURITY.md).
+- **Khôi phục khi gỡ (tùy chọn, mặc định TẮT).** `PHY_CAP` và `PHY_CAP_AUX` là write-1-to-set / latching: một khi đã ghi giá trị Gen2, không thể xóa bằng một lần ghi rollback, và rollback một phần có thể làm thẻ rơi khỏi bus PCIe (đã quan sát trên phần cứng đã thử). Vì vậy `restore_on_exit` mặc định là `0` — sau `rmmod` thẻ giữ nguyên cấu hình Gen2. Cách khôi phục đáng tin cậy về Gen1 là **khởi động lại** (các thanh ghi PHY là bay hơi). Bật `restore_on_exit=1` là khả thi nhưng best-effort và rủi ro; xem [SECURITY.md](SECURITY.md).
+- **Targeting thiết bị chính xác.** Module chỉ chạm vào thiết bị khớp `10de:2189`. Với nhiều CMP, nó từ chối đoán trừ khi bạn cung cấp `cmp_bdf` rõ ràng. GPU khác không bao giờ bị chạm.
+- **Thất bại an toàn.** Nếu snapshot không thể lưu, việc nạp không bao giờ bắt đầu. Nếu xác minh thất bại, rollback chạy. Không có trạng thái "mở khóa nửa vời" im lặng.
 - **Idempotent.** Nạp nó khi link đã ở Gen2 là no-op.
+
+**Rủi ro còn lại — truy cập BAR0 khi nvidia đã bind.** Module ánh xạ BAR0 với `pci_iomap()` và thực hiện MMIO trong khi driver nvidia có thể cũng đang dùng thiết bị. **Việc ánh xạ thành công KHÔNG phải bằng chứng rằng truy cập được phối hợp với nvidia** — không có lock chung. Việc nạp là một trình tự ngắn, single-shot sau `init_delay_ms`, và module không tự làm MMIO đồng thời, nhưng rủi ro còn lại được dự án chấp nhận. Nếu bạn cần an toàn nghiêm ngặt, đặt `strict_bar0=1` (từ chối ghi khi nvidia đã bind) hoặc chạy việc nạp với nvidia đã gỡ. Chi tiết đầy đủ trong [SECURITY.md](SECURITY.md).
 
 ### Giới hạn và cảnh báo
 
@@ -414,6 +446,24 @@ Nếu bạn gặp vấn đề:
 
 ## Lịch sử phiên bản
 
+### v2.0 (Tháng 12 2026) — bản phát hành hardening
+- **Snapshot thanh ghi** trước khi ghi PHY bất kỳ (điểm khôi phục cho 9 thanh ghi đã sửa + LnkCtl)
+- **Rollback tự động** khi bất kỳ lỗi: khôi phục chỉ các thanh ghi đã ghi, xác minh, báo cáo đầy đủ/một phần
+- **Khôi phục tùy chọn khi `rmmod`** (`restore_on_exit`, mặc định TẮT — thanh ghi latching không thể xóa; khởi động lại là cách khôi phục đáng tin cậy)
+- **Phát hiện PCI đa domain** (không chỉ domain 0)
+- **Xử lý nhiều thẻ rõ ràng** (từ chối đoán khi có nhiều CMP)
+- **Tự bật thiết bị** (`pci_enable_device()`; v1.1 phụ thuộc nvidia)
+- **Xác minh tham số/BDF nghiêm ngặt** với giới hạn được tài liệu hóa
+- **Tách tốc độ/độ rộng** (LnkCap vs LnkSta giải mã độc lập)
+- **Trừu tượng hóa ánh xạ BAR0** với unmap đúng + xác minh độ dài
+- **Tùy chọn `strict_bar0`** để từ chối ghi khi nvidia đã bind
+- **Sửa** PL_LINK_RATE read-back (bit 20-21 là cặp strobe/status), rò rỉ tham chiếu root port, hàm unmap sai
+- **Công cụ mới:** `diagnose.sh` (với `--json`), `detect.sh` viết lại, `benchmark.sh`
+- **Trình cài đặt v2:** `--dry-run` không xâm lấn, idempotent, phê duyệt phụ thuộc, ma trận tương thích, phát hiện Secure Boot, gỡ cài đặt báo lỗi
+- **Test:** unit test (logic thuần túy), suite test trình cài đặt, ma trận hồi quy (R01-R18)
+- **Tài liệu:** ARCHITECTURE, SECURITY, TESTING, COMPATIBILITY, CONTRIBUTING, CHANGELOG, REGISTER_SEQUENCE
+- **CI:** GitHub Actions (build, lint, tests)
+
 ### v1.1 (Tháng 12 2026)
 - Tự động phát hiện BDF theo device ID (hoạt động ở bất kỳ khe nào)
 - Tham số `cmp_bdf` cho BDF cụ thể
@@ -438,14 +488,19 @@ Nếu bạn gặp vấn đề:
 
 ## Lộ trình
 
-- [x] Hỗ trợ nhiều BDF (auto-scan)
-- [x] Tự động cài đặt phụ thuộc
-- [x] Gỡ cài đặt sạch
+- [x] Hỗ trợ nhiều BDF (auto-scan, tất cả domain PCI)
+- [x] Tự động cài đặt phụ thuộc (với phê duyệt)
+- [x] Gỡ cài đặt sạch (báo lỗi)
 - [x] Tài liệu ba ngôn ngữ (EN/ES/VI)
+- [x] Snapshot thanh ghi + rollback tự động
+- [x] Khôi phục tùy chọn khi gỡ module (`restore_on_exit`, mặc định TẮT)
+- [x] Suite test unit + trình cài đặt
+- [x] CI (build, lint, tests)
+- [x] Phát hiện Secure Boot + hướng dẫn MOK
+- [ ] Xác minh vật lý Gen2 trên phần cứng mục tiêu (xem TESTING.md / COMPATIBILITY.md)
 - [ ] Hỗ trợ CMP 40HX (TU106)
 - [ ] Hỗ trợ thêm GPU đào coin
 - [ ] Giao diện đồ họa để quản lý
-- [ ] Hỗ trợ Secure Boot (ký module)
 - [ ] Kiểm thử tự động trên nhiều distro hơn
 
 ---

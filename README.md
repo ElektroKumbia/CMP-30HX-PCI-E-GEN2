@@ -11,6 +11,18 @@
 
 **Language**: [English](README.md) | [Español](README.es.md) | [Tiếng Việt](README.vi.md)
 
+## Documentation
+
+| Document | Purpose |
+|----------|---------|
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Design, components, data flow, recovery paths |
+| [SECURITY.md](SECURITY.md) | Safety mechanisms and residual risks (BAR0) |
+| [COMPATIBILITY.md](COMPATIBILITY.md) | Verified driver/kernel matrix |
+| [TESTING.md](TESTING.md) | How to run unit/installer/physical tests |
+| [CHANGELOG.md](CHANGELOG.md) | Full v2.0 change list |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Development rules and style |
+| [docs/REGISTER_SEQUENCE.md](docs/REGISTER_SEQUENCE.md) | Exact PHY register sequence + caveats |
+
 ## Description
 
 This project contains a kernel module `phy_gen2_injector.ko` that unlocks PCIe Gen2 (5.0 GT/s x4) on the NVIDIA CMP 30HX (TU116) GPU, doubling PCIe bandwidth from 2.5 GT/s to 5.0 GT/s.
@@ -41,13 +53,25 @@ The BAR0 block is only at userspace level (sysfs `resource0`). A kernel module i
 
 - ✅ **No nvidia driver modification** - No patches or recompilation needed
 - ✅ **No kernel modification** - Standard kernel module
-- ✅ **Auto BDF detection** - Finds CMP 30HX by device ID, works in any slot
+- ✅ **Auto BDF detection** - Finds CMP 30HX by device ID across **all PCI domains**, works in any slot
 - ✅ **Automatic rebuild** - DKMS integration
-- ✅ **Automatic activation** - systemd service at boot
+- ✅ **Automatic activation** - systemd service at boot + udev hotplug rule
 - ✅ **Smart detection** - If link is already Gen2, does nothing
 - ✅ **Dry-run mode** - For diagnosis without writing
-- ✅ **Auto prerequisite install** - Detects and installs headers/dkms/gcc automatically
+- ✅ **Register snapshots** - Original PHY state saved before any write (recovery point)
+- ✅ **Automatic rollback** - Any failure restores only the registers that were written, verified
+- ✅ **Optional restore on unload** - `restore_on_exit` (default OFF): `PHY_CAP`/`PHY_CAP_AUX` are write-1-to-set and cannot be cleared; a reboot is the reliable recovery path (see SECURITY.md)
+- ✅ **Multi-card safe** - Refuses to guess when several CMPs are present; explicit `cmp_bdf` selects one
+- ✅ **Device self-enable** - Calls `pci_enable_device()` itself (no reliance on nvidia)
+- ✅ **Strict validation** - Parameters, BDF, BAR0 length, chip identity all checked
+- ✅ **Auto prerequisite install** - Detects and installs headers/dkms/gcc (with approval)
+- ✅ **Idempotent installer** - Safe to re-run; non-invasive `--dry-run`
+- ✅ **Diagnostics** - `detect.sh` (quick) and `diagnose.sh` (full, `--json`)
 - ✅ **Debian and Nobara support** - Tested on both distros
+
+See [CHANGELOG.md](CHANGELOG.md) for the full v2.0 change list and
+[ARCHITECTURE.md](ARCHITECTURE.md) / [SECURITY.md](SECURITY.md) for design and
+safety details.
 
 ## Requirements
 
@@ -151,10 +175,15 @@ sudo insmod phy_gen2_injector.ko cmp_bdf="0000:02:00.0"
 ```
 
 Parameters:
-- `init_delay_ms`: Delay before injection (default: 3000)
-- `max_attempts`: Max retrain attempts (default: 6)
-- `dry_run`: Read-only, no writes (default: 0)
-- `cmp_bdf`: Explicit BDF of the CMP 30HX (default: empty = auto-scan by device ID)
+- `init_delay_ms`: Delay before injection, 0-60000 (default: 3000)
+- `max_attempts`: Max retrain attempts, 1-20 (default: 6)
+- `dry_run`: Read-only, no writes, 0/1 (default: 0)
+- `cmp_bdf`: Explicit BDF of the CMP 30HX, format `DDDD:BB:DD.F` (default: empty = auto-detect across all domains)
+- `restore_on_exit`: Attempt to restore original PHY registers on `rmmod`, 0/1 (default: 0 = do not restore; `PHY_CAP`/`PHY_CAP_AUX` are write-1-to-set and cannot be cleared, and a partial rollback can drop the card off the bus — a reboot is the reliable recovery path. See SECURITY.md)
+- `strict_bar0`: Refuse to write if the nvidia driver is bound, 0/1 (default: 0)
+
+> **Note:** with multiple CMP 30HX cards present and no `cmp_bdf`, the module
+> refuses to guess and lists the candidates. Set `cmp_bdf` to select one.
 
 ## Supported distributions
 
@@ -347,14 +376,37 @@ The low 4 bits of the Link Status register encode the negotiated speed:
 | `0x3` | 8.0 GT/s | Gen3 |
 | `0x4` | 16.0 GT/s | Gen4 |
 
-### Why this is safe
+### Why this is safe (and where the residual risk is)
 
 - **No driver or kernel modification.** It is a standalone loadable module; the nvidia driver and kernel are untouched.
 - **No firmware flashing.** It only writes volatile PHY registers in BAR0. Nothing is persisted to GPU firmware.
-- **Fully reversible.** On the next reboot (or `rmmod`), the nvidia driver re-initializes and forces Gen1 again. To restore Gen1, simply unload the module or reboot.
-- **Surgical device targeting.** The module only touches the device matching `10de:2189`. Other GPUs (including a second NVIDIA card in the same machine) are never touched.
-- **Fails safe.** If the PHY injection or verification fails, the module aborts and the link stays at Gen1. There is no "half-unlocked" state.
+- **Snapshots + rollback.** Before any write, the module saves the original
+  value of every register it will modify. If any write, verification, or
+  retrain fails, it restores **only the registers it actually wrote**, in
+  reverse order, verifying each restoration. See [SECURITY.md](SECURITY.md).
+- **Restore on unload (optional, default OFF).** `PHY_CAP` and `PHY_CAP_AUX`
+  are write-1-to-set / latching: once the Gen2 values are written they cannot
+  be cleared by a rollback write, and a partial rollback can drop the card off
+  the PCIe bus (observed on the tested hardware). For this reason
+  `restore_on_exit` defaults to `0` — after `rmmod` the card keeps its Gen2
+  configuration. The reliable recovery path to Gen1 is a **reboot** (the PHY
+  registers are volatile). Setting `restore_on_exit=1` is possible but
+  best-effort and risky; see [SECURITY.md](SECURITY.md).
+- **Surgical device targeting.** The module only touches the device matching
+  `10de:2189`. With several CMPs present it refuses to guess unless you give an
+  explicit `cmp_bdf`. Other GPUs are never touched.
+- **Fails safe.** If the snapshot cannot be saved, injection never starts. If
+  verification fails, rollback runs. There is no silent "half-unlocked" state.
 - **Idempotent.** Loading it when the link is already Gen2 is a no-op.
+
+**Residual risk — BAR0 access while nvidia is bound.** The module maps BAR0
+with `pci_iomap()` and does MMIO while the nvidia driver may also be using the
+device. **A successful mapping is not proof that access is coordinated with
+nvidia** — there is no shared lock. The injection is a short, single-shot
+sequence after `init_delay_ms`, and the module does no concurrent MMIO of its
+own, but the residual risk is accepted by the project. If you require strict
+safety, set `strict_bar0=1` (refuses to write while nvidia is bound) or run
+the injection with nvidia unloaded. Full details in [SECURITY.md](SECURITY.md).
 
 ### Limitations and caveats
 
@@ -414,6 +466,25 @@ If you have problems:
 
 ## Version history
 
+### v2.0 (December 2026) — hardening release
+- **Register snapshots** before any PHY write (recovery point for all 9 modified registers + LnkCtl)
+- **Automatic rollback** on any failure: restores only written registers, verified, reports complete/partial
+- **Optional restore on `rmmod`** (`restore_on_exit`, default OFF — latching
+  registers cannot be cleared; reboot is the reliable recovery path)
+- **Multi-domain PCI detection** (no longer domain-0 only)
+- **Explicit multi-card handling** (refuses to guess with several CMPs)
+- **Device self-enable** (`pci_enable_device()`; v1.1 relied on nvidia)
+- **Strict parameter/BDF validation** with documented limits
+- **Speed/width separation** (LnkCap vs LnkSta decoded independently)
+- **BAR0 mapping abstraction** with correct unmap + length validation
+- **`strict_bar0`** option to refuse writes while nvidia is bound
+- **Fixed** PL_LINK_RATE read-back (bits 20-21 are a strobe/status pair), root port reference leak, wrong unmap function
+- **New tools:** `diagnose.sh` (with `--json`), rewritten `detect.sh`, `benchmark.sh`
+- **Installer v2:** non-invasive `--dry-run`, idempotent, dependency approval, compatibility matrix, Secure Boot detection, error-reporting uninstall
+- **Tests:** unit tests (pure logic), installer test suite, regression matrix (R01-R18)
+- **Docs:** ARCHITECTURE, SECURITY, TESTING, COMPATIBILITY, CONTRIBUTING, CHANGELOG, REGISTER_SEQUENCE
+- **CI:** GitHub Actions (build, lint, tests)
+
 ### v1.1 (December 2026)
 - Auto BDF detection by device ID (works in any slot)
 - `cmp_bdf` parameter for explicit BDF
@@ -438,14 +509,19 @@ If you have problems:
 
 ## Roadmap
 
-- [x] Multi-BDF support (auto-scan)
-- [x] Auto prerequisite installation
-- [x] Clean uninstallation
+- [x] Multi-BDF support (auto-scan, all PCI domains)
+- [x] Auto prerequisite installation (with approval)
+- [x] Clean uninstallation (error-reporting)
 - [x] Trilingual documentation (EN/ES/VI)
+- [x] Register snapshots + automatic rollback
+- [x] Restore on module unload
+- [x] Unit + installer test suites
+- [x] CI (build, lint, tests)
+- [x] Secure Boot detection + MOK guidance
+- [ ] Physical Gen2 verification on target hardware (see TESTING.md / COMPATIBILITY.md)
 - [ ] CMP 40HX (TU106) support
 - [ ] More mining GPU support
 - [ ] GUI for management
-- [ ] Secure Boot support (module signing)
 - [ ] Automated tests on more distributions
 
 ---
