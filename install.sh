@@ -370,13 +370,14 @@ echo "  dkms.conf created"
 # Register with DKMS (ignore if already exists)
 dkms add -m "$DKMS_MODULE" -v "$DKMS_VERSION" 2>&1 | grep -v "already" || true
 
-# Build and install
-if dkms build -m "$DKMS_MODULE" -v "$DKMS_VERSION" --force 2>&1 | grep -q "done\|Building\|Signing"; then
+# Build and install (check real exit code, not grep output)
+if dkms build -m "$DKMS_MODULE" -v "$DKMS_VERSION" --force > /tmp/dkms_build.log 2>&1; then
     dkms install -m "$DKMS_MODULE" -v "$DKMS_VERSION" --force 2>&1 | tail -3
     echo -e "${GREEN}✓${NC} Module installed via DKMS"
     echo "  Will be rebuilt automatically on kernel updates"
 else
     echo -e "${YELLOW}⚠${NC} DKMS build failed, installing manually..."
+    echo "  See /tmp/dkms_build.log for details"
     DKMS_OK=false
 fi
 
