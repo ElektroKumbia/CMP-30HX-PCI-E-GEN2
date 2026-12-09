@@ -408,7 +408,9 @@ MAX_WAIT=60
 # If the CMP 30HX is not present, there is nothing to do.
 # Exit 0 (success) so the service does not show as failed on machines
 # without the card. The udev rule handles hotplug when the card appears.
-if ! lspci -d 10de:2189 >/dev/null 2>&1; then
+# NOTE: lspci -d returns exit 0 even with no matches, so we must check
+# that the OUTPUT is empty, not the exit code.
+if [ -z "$(lspci -d 10de:2189 2>/dev/null)" ]; then
     logger -t phy-gen2-injector "CMP 30HX not present, nothing to do"
     exit 0
 fi
