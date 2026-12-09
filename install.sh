@@ -128,9 +128,11 @@ do_uninstall() {
     echo "  Removing files..."
     rm -f "${SYSTEMD_DIR}/${SERVICE_NAME}.service"
     rm -f "${INSTALL_DIR}/${SERVICE_NAME}.sh"
+    rm -f "/etc/udev/rules.d/99-phy-gen2-injector.rules"
     rm -rf "/usr/src/${DKMS_MODULE}-${DKMS_VERSION}"
     rm -rf "/usr/src/${DKMS_MODULE}-1.0"
 
+    udevadm control --reload-rules 2>/dev/null || true
     systemctl daemon-reload
     depmod -a 2>/dev/null || true
 
@@ -403,6 +405,14 @@ cat > "${INSTALL_DIR}/${SERVICE_NAME}.sh" << 'EOF'
 
 MAX_WAIT=60
 
+# If the CMP 30HX is not present, there is nothing to do.
+# Exit 0 (success) so the service does not show as failed on machines
+# without the card. The udev rule handles hotplug when the card appears.
+if ! lspci -d 10de:2189 >/dev/null 2>&1; then
+    logger -t phy-gen2-injector "CMP 30HX not present, nothing to do"
+    exit 0
+fi
+
 # Wait for nvidia module to be loaded
 for i in $(seq 1 $MAX_WAIT); do
     if lsmod | grep -q "^nvidia "; then
@@ -476,6 +486,25 @@ EOF
 systemctl daemon-reload
 systemctl enable "$SERVICE_NAME"
 echo -e "${GREEN}✓${NC} Service enabled: ${SERVICE_NAME}.service"
+
+echo ""
+
+# ==========================================
+# 5b. udev rule for hotplug (load module when card is detected)
+# ==========================================
+echo -e "${YELLOW}[5b]${NC} Creating udev rule for hotplug detection..."
+
+UDEV_RULE="/etc/udev/rules.d/99-phy-gen2-injector.rules"
+cat > "$UDEV_RULE" << 'EOF'
+# Load phy_gen2_injector when a CMP 30HX (10de:2189) is detected.
+# Covers hotplug: the systemd service handles boot, this handles the card
+# appearing later without a reboot.
+SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{device}=="0x2189", ACTION=="add", RUN+="/sbin/modprobe phy_gen2_injector"
+EOF
+chmod 644 "$UDEV_RULE"
+udevadm control --reload-rules 2>/dev/null || true
+udevadm trigger --subsystem-match=pci 2>/dev/null || true
+echo -e "${GREEN}✓${NC} udev rule created: $UDEV_RULE"
 
 echo ""
 
